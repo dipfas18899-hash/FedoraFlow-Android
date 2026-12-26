@@ -220,6 +220,15 @@ class NotificationSocketBridge(
         }
 
         val id = payload.replacesId?.takeIf { it > 0 } ?: nextNotificationId.getAndIncrement()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            updatePermissionAwareStatus()
+            return
+        }
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build())
             val count = deliveredCount.incrementAndGet()
