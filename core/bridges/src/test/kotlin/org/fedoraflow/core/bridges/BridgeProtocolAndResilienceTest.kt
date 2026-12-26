@@ -257,10 +257,10 @@ class BridgeProtocolAndResilienceTest {
 
         // First value accepted
         assertTrue(dedup.shouldAccept("hello fedora", nowMs = 1000L))
+        // Distinct text within minIntervalMs rejected (rate limit)
+        assertFalse(dedup.shouldAccept("too fast", nowMs = 1050L))
         // Identical text rejected even long after minIntervalMs (echo prevention)
         assertFalse(dedup.shouldAccept("hello fedora", nowMs = 5000L))
-        // Distinct text within minIntervalMs rejected (rate limit)
-        assertFalse(dedup.shouldAccept("second copy", nowMs = 5050L))
         // Distinct text after minIntervalMs accepted
         assertTrue(dedup.shouldAccept("second copy", nowMs = 5200L))
         // Recorded hash suppresses immediate Android listener echo

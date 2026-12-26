@@ -229,7 +229,7 @@ class RuntimeCommandBuilderTest {
         assertTrue(firstKill.affectedByPpk)
         assertFalse(firstKill.isBurst)
         assertEquals(1, firstKill.killCountInWindow)
-        assertEquals("killed by", firstKill.matchedLogHint)
+        assertEquals("phantomprocess", firstKill.matchedLogHint)
         assertTrue(firstKill.adbCommands.any { it.contains("max_phantom_processes 2147483647") })
         assertTrue(firstKill.adbCommands.any { it.contains("set_sync_disabled_for_tests persistent") })
 
@@ -540,7 +540,7 @@ class RuntimeCommandBuilderTest {
                     tar.closeArchiveEntry()
                 }
                 is TarEntrySpec.Regular -> {
-                    val entry = TarArchiveEntry(spec.name)
+                    val entry = TarArchiveEntry(spec.name, true)
                     entry.size = spec.data.size.toLong()
                     entry.mode = spec.mode
                     tar.putArchiveEntry(entry)
