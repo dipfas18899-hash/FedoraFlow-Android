@@ -159,8 +159,9 @@ object DriverProfileSelector {
         }
 
         val avf = profile.avf
-        if (!avf.blockedReason.isNullOrBlank()) {
-            return RuntimeMode.PROOT to avf.blockedReason
+        val blockedReason = avf.blockedReason
+        if (!blockedReason.isNullOrBlank()) {
+            return RuntimeMode.PROOT to blockedReason
         }
 
         return if (avf.apexPresent && avf.frameworkClassPresent && avf.pkvmEnabled && avf.customVmSupported) {
