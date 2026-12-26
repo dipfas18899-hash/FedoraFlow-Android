@@ -46,7 +46,7 @@ enum class DisplayResolutionMode(val loriePrefValue: String) {
  */
 enum class DisplayTouchMode(val lorieMode: Int, val label: String) {
     TRACKPAD(TouchInputHandler.InputMode.TRACKPAD, "Trackpad"),
-    SIMULATED_TOUCH(TouchInputHandler.InputMode.SIMULATED_TOUCH, "Simulated Touch"),
+    SIMULATED_TOUCH(TouchInputHandler.InputMode.SIMULATED_TOUCH, "Touch-First"),
     DIRECT_TOUCH(TouchInputHandler.InputMode.TOUCH, "Direct Touch")
 }
 
@@ -87,7 +87,7 @@ data class DisplayBridgeState(
     val targetRefreshRateHz: Float = 60f,
     val appliedRefreshRateHz: Float? = null,
     val supportedRefreshRates: List<Float> = listOf(60f),
-    val touchMode: DisplayTouchMode = DisplayTouchMode.TRACKPAD,
+    val touchMode: DisplayTouchMode = DisplayTouchMode.SIMULATED_TOUCH,
     val clipboardSyncEnabled: Boolean = true,
     val stickyModifiers: Set<StickyModifier> = emptySet(),
     val zoomPercent: Int = 100,

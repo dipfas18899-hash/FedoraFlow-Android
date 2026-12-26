@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -80,12 +81,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.fedoraflow.app.BuildConfig
 import org.fedoraflow.app.ui.FedoraFlowUiState
 import org.fedoraflow.app.ui.FedoraUiLogic
 import org.fedoraflow.app.ui.theme.AccentTag
 import org.fedoraflow.app.ui.theme.FedoraColors
 import org.fedoraflow.app.ui.theme.GlassCard
 import org.fedoraflow.app.ui.theme.StatusPill
+import org.fedoraflow.app.updater.UpdateUiState
 import org.fedoraflow.core.model.DesktopEnvironment
 import org.fedoraflow.core.model.DeviceProfile
 import org.fedoraflow.core.model.DriverManifest
@@ -95,6 +98,7 @@ import org.fedoraflow.core.model.RuntimeMode
 @Composable
 fun DashboardScreen(
     state: FedoraFlowUiState,
+    updateState: UpdateUiState,
     isExpanded: Boolean,
     onInstallAndLaunch: () -> Unit,
     onLaunchExisting: () -> Unit,
@@ -102,6 +106,7 @@ fun DashboardScreen(
     onOpenWorkspace: () -> Unit,
     onSelectDesktop: (DesktopEnvironment) -> Unit,
     onRefreshHardware: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var consoleExpanded by rememberSaveable { mutableStateOf(false) }
@@ -114,7 +119,9 @@ fun DashboardScreen(
         DashboardHeader(
             fedoraVersion = state.fedoraVersionLabel,
             isRunning = state.sessionState.isRunning,
-            onRefreshHardware = onRefreshHardware
+            hasUpdate = updateState.availableUpdate != null,
+            onRefreshHardware = onRefreshHardware,
+            onCheckForUpdates = onCheckForUpdates
         )
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -219,7 +226,9 @@ fun DashboardScreen(
 private fun DashboardHeader(
     fedoraVersion: String,
     isRunning: Boolean,
-    onRefreshHardware: () -> Unit
+    hasUpdate: Boolean,
+    onRefreshHardware: () -> Unit,
+    onCheckForUpdates: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -227,6 +236,7 @@ private fun DashboardHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -255,7 +265,9 @@ private fun DashboardHeader(
                 ) {
                     Text(
                         text = "FedoraFlow",
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     AccentTag(
                         label = "Fedora $fedoraVersion ARM64",
@@ -263,25 +275,59 @@ private fun DashboardHeader(
                     )
                 }
                 Text(
-                    text = if (isRunning) "Desktop session active" else "Zero-config Linux workstation",
+                    text = if (isRunning) {
+                        "v${BuildConfig.VERSION_NAME} · Desktop session active"
+                    } else {
+                        "v${BuildConfig.VERSION_NAME} · Zero-config Linux workstation"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = FedoraColors.TextSecondary
+                    color = FedoraColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        IconButton(
-            onClick = onRefreshHardware,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(FedoraColors.SurfaceVariant.copy(alpha = 0.7f))
-                .border(1.dp, FedoraColors.GlassBorderStart, CircleShape)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Rescan hardware profile",
-                tint = FedoraColors.PrimaryBright
-            )
+            IconButton(
+                onClick = onCheckForUpdates,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (hasUpdate) {
+                            FedoraColors.Healthy.copy(alpha = 0.22f)
+                        } else {
+                            FedoraColors.SurfaceVariant.copy(alpha = 0.7f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (hasUpdate) FedoraColors.Healthy else FedoraColors.GlassBorderStart,
+                        CircleShape
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = if (hasUpdate) "Update available" else "Check for updates",
+                    tint = if (hasUpdate) FedoraColors.Healthy else FedoraColors.PrimaryBright
+                )
+            }
+            IconButton(
+                onClick = onRefreshHardware,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(FedoraColors.SurfaceVariant.copy(alpha = 0.7f))
+                    .border(1.dp, FedoraColors.GlassBorderStart, CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Rescan hardware profile",
+                    tint = FedoraColors.PrimaryBright
+                )
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# FedoraFlow-Android — Guest desktop session launcher (XFCE4 or LXQt) with D-Bus & notification bridge.
+# FedoraFlow-Android — Guest stock Fedora desktop session launcher (XFCE4 or LXQt)
+# with D-Bus session bus, Android notification bridge, and AT-SPI2 IME focus watcher.
 set -euo pipefail
 
 DESKTOP="xfce4"
@@ -27,6 +28,10 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-dir}"
 export LANG="${LANG:-C.UTF-8}"
 export HOME="${HOME:-/root}"
 
+# Enable accessibility bus for GTK/Qt text-input focus detection -> Android soft keyboard (Gboard).
+export GTK_MODULES="${GTK_MODULES:-gail:atk-bridge}"
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON="${QT_LINUX_ACCESSIBILITY_ALWAYS_ON:-1}"
+
 # Chromium / Electron / QtWebEngine rootless flags
 export ELECTRON_DISABLE_SANDBOX=1
 export CHROME_NO_SANDBOX=1
@@ -44,11 +49,15 @@ if [[ "${SOFTWARE_FALLBACK}" == "1" ]]; then
     export LP_NUM_THREADS="${LP_NUM_THREADS:-4}"
 fi
 
-# Verify D-Bus session bus is reachable so the notification daemon and desktop share one bus.
+# Verify D-Bus session bus is reachable so desktop, notifications, and AT-SPI share one session.
 DBUS_STARTED_PID=""
 NOTIFY_DAEMON_PID=""
+IME_HELPER_PID=""
 
 cleanup() {
+    if [[ -n "${IME_HELPER_PID}" ]]; then
+        kill "${IME_HELPER_PID}" 2>/dev/null || true
+    fi
     if [[ -n "${NOTIFY_DAEMON_PID}" ]]; then
         kill "${NOTIFY_DAEMON_PID}" 2>/dev/null || true
     fi
@@ -64,12 +73,20 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-launch >/dev/null
     export DBUS_SESSION_BUS_ADDRESS
 fi
 
-# Launch optional Android notification bridge daemon if installed by FedoraFlow bridges module.
+# Launch Android notification bridge daemon if installed.
 NOTIFY_DAEMON="/usr/local/bin/fedoraflow/fedoraflow_notify_daemon.py"
 if [[ -r "${NOTIFY_DAEMON}" ]] && command -v python3 >/dev/null 2>&1; then
     echo "[fedoraflow-launch] Starting FedoraFlow notification daemon..."
     python3 "${NOTIFY_DAEMON}" >/tmp/fedoraflow-notify.log 2>&1 &
     NOTIFY_DAEMON_PID=$!
+fi
+
+# Launch AT-SPI2 focus watcher so tapping/focusing Linux text fields opens Android's soft keyboard.
+IME_HELPER="/usr/local/bin/fedoraflow/fedoraflow_ime_helper.py"
+if [[ -r "${IME_HELPER}" ]] && command -v python3 >/dev/null 2>&1; then
+    echo "[fedoraflow-launch] Starting FedoraFlow IME focus helper..."
+    python3 "${IME_HELPER}" >/tmp/fedoraflow-ime.log 2>&1 &
+    IME_HELPER_PID=$!
 fi
 
 # Ensure X11 server socket directory exists inside shared /tmp.
@@ -81,7 +98,7 @@ case "${DESKTOP}" in
             echo "[fedoraflow-launch] startxfce4 not found. Run install_xfce4.sh first." >&2
             exit 127
         fi
-        echo "[fedoraflow-launch] Launching XFCE4 on DISPLAY=${DISPLAY}..."
+        echo "[fedoraflow-launch] Launching stock Fedora XFCE4 on DISPLAY=${DISPLAY}..."
         startxfce4
         ;;
     lxqt)
@@ -89,7 +106,7 @@ case "${DESKTOP}" in
             echo "[fedoraflow-launch] startlxqt not found. Run install_lxqt.sh first." >&2
             exit 127
         fi
-        echo "[fedoraflow-launch] Launching LXQt on DISPLAY=${DISPLAY}..."
+        echo "[fedoraflow-launch] Launching stock Fedora LXQt on DISPLAY=${DISPLAY}..."
         startlxqt
         ;;
 esac

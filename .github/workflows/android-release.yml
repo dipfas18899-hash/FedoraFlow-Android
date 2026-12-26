@@ -3,7 +3,7 @@ name: Android Build & Release
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
+    tags: [ 'v[0-9]*.[0-9]*.[0-9]*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -17,8 +17,81 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for SemVer)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute Automated Semantic Version
+        id: semver
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, subprocess, pathlib
+
+          def parse_ver(s: str):
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)$", s.strip())
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+          def run(cmd):
+              return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
+
+          # Read version.properties baseline
+          props = {}
+          for line in pathlib.Path("version.properties").read_text().splitlines():
+              if "=" in line and not line.strip().startswith("#"):
+                  k, v = line.split("=", 1)
+                  props[k.strip()] = v.strip()
+          prop_ver = (
+              int(props.get("VERSION_MAJOR", "1")),
+              int(props.get("VERSION_MINOR", "1")),
+              int(props.get("VERSION_PATCH", "0")),
+          )
+
+          # Check if HEAD is already explicitly tagged vX.Y.Z
+          ref = os.environ.get("GITHUB_REF", "")
+          head_tag_ver = None
+          if ref.startswith("refs/tags/v"):
+              head_tag_ver = parse_ver(ref.removeprefix("refs/tags/"))
+
+          tags = []
+          for t in run(["git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*"]).splitlines():
+              pv = parse_ver(t)
+              if pv is not None:
+                  tags.append((pv, t))
+          tags.sort(key=lambda x: x[0])
+          latest_ver, latest_tag = tags[-1] if tags else ((0, 0, 0), "")
+
+          create_tag = "false"
+          if head_tag_ver is not None:
+              maj, min_, pat = head_tag_ver
+          elif prop_ver > latest_ver:
+              maj, min_, pat = prop_ver
+              create_tag = "true"
+          else:
+              # Bump automatically from Conventional Commits since the latest SemVer tag
+              log_range = f"{latest_tag}..HEAD" if latest_tag else "HEAD"
+              messages = run(["git", "log", log_range, "--format=%B"])
+              maj, min_, pat = latest_ver
+              if re.search(r"(BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)", messages, re.M):
+                  maj, min_, pat = maj + 1, 0, 0
+              elif re.search(r"^feat(\([^)]+\))?:", messages, re.M):
+                  maj, min_, pat = maj, min_ + 1, 0
+              else:
+                  maj, min_, pat = maj, min_, pat + 1
+              create_tag = "true"
+
+          version_name = f"{maj}.{min_}.{pat}"
+          tag_name = f"v{version_name}"
+          version_code = maj * 10000 + min_ * 100 + pat
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"tag_name={tag_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"create_tag={create_tag}\n")
+
+          print(f"Resolved SemVer: {tag_name} (versionCode={version_code}, latest_tag={latest_tag or 'none'}, create_tag={create_tag})")
+          PYEOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -64,7 +137,7 @@ jobs:
             echo "FEDORAFLOW_KEY_ALIAS=${KS_ALIAS}" >> "${GITHUB_ENV}"
             echo "FEDORAFLOW_KEY_PASSWORD=${KS_KEY_PASSWORD}" >> "${GITHUB_ENV}"
           else
-            echo "No release keystore secret configured; will emit app-release-unsigned.apk."
+            echo "No release keystore secret configured; will emit unsigned release APK."
           fi
 
       - name: Make gradlew executable
@@ -74,45 +147,58 @@ jobs:
         run: python3 scripts/verify_16k_alignment.py app/src/main/jniLibs/arm64-v8a app/src/main/assets/pulseaudio
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testDebugUnitTest -PversionName=${{ steps.semver.outputs.version_name }} -PversionCode=${{ steps.semver.outputs.version_code }} --stacktrace
 
       - name: Run Android Lint
-        run: ./gradlew :app:lintDebug :core:model:lintDebug :core:profiler:lintDebug :core:runtime:lintDebug :core:display:lintDebug :core:bridges:lintDebug --stacktrace
+        run: ./gradlew :app:lintDebug :core:model:lintDebug :core:profiler:lintDebug :core:runtime:lintDebug :core:display:lintDebug :core:bridges:lintDebug -PversionName=${{ steps.semver.outputs.version_name }} -PversionCode=${{ steps.semver.outputs.version_code }} --stacktrace
 
       - name: Assemble Debug & Release APKs
-        run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+        run: ./gradlew :app:assembleDebug :app:assembleRelease -PversionName=${{ steps.semver.outputs.version_name }} -PversionCode=${{ steps.semver.outputs.version_code }} --stacktrace
 
       - name: Verify 16 KiB alignment inside built APKs
         run: |
           mkdir -p /tmp/apk-check
-          unzip -o -q app/build/outputs/apk/debug/app-debug.apk "lib/arm64-v8a/*.so" -d /tmp/apk-check/debug
+          DEBUG_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          echo "Inspecting ${DEBUG_APK}"
+          unzip -o -q "${DEBUG_APK}" "lib/arm64-v8a/*.so" -d /tmp/apk-check/debug
           python3 scripts/verify_16k_alignment.py /tmp/apk-check/debug/lib/arm64-v8a
           ls -lh app/build/outputs/apk/debug/ app/build/outputs/apk/release/
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: FedoraFlow-APKs
+          name: FedoraFlow-${{ steps.semver.outputs.tag_name }}-APKs
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release*.apk
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Create & push SemVer git tag
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.semver.outputs.create_tag == 'true'
+        run: |
+          TAG="${{ steps.semver.outputs.tag_name }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            git tag -a "${TAG}" -m "Release ${TAG}"
+            git push origin "${TAG}"
+          fi
+
+      - name: Publish versioned GitHub Release
         if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && format('FedoraFlow {0}', github.ref_name) || 'FedoraFlow Latest Build' }}
+          tag_name: ${{ steps.semver.outputs.tag_name }}
+          name: FedoraFlow ${{ steps.semver.outputs.tag_name }}
           generate_release_notes: true
           make_latest: "true"
           prerelease: false
           body: |
-            ## FedoraFlow ARM64 Android APK
-            - **`app-debug.apk`**: Debug-signed APK ready for direct sideloading on ARM64 Android 9+ (API 28–36) devices.
-            - **`app-release-unsigned.apk`**: Unsigned release build (signed automatically if repository keystore secrets are configured).
-            - **Built with:** JDK 17, Android SDK 36, NDK `29.0.14206865`, embedded `termux-x11` `:lorie`, standalone PRoot 5.1.107.105, PulseAudio 17.0-5 (AAudio/OpenSL ES), 16 KiB ELF PT_LOAD aligned.
+            ## FedoraFlow ${{ steps.semver.outputs.tag_name }} (versionCode `${{ steps.semver.outputs.version_code }}`)
+            - **Debug-signed APK (`FedoraFlow-${{ steps.semver.outputs.tag_name }}-debug.apk`):** Ready for direct sideloading and in-app updates on ARM64 Android 9–16 (API 28–36).
+            - **Release APK (`FedoraFlow-${{ steps.semver.outputs.tag_name }}-release*.apk`):** Unsigned release build (automatically signed when repository keystore secrets are set).
+            - **Built with:** JDK 17, Android SDK 36, NDK `29.0.14206865`, embedded `termux-x11` `:lorie`, standalone PRoot `5.1.107.105`, PulseAudio `17.0-5`, 16 KiB ELF `PT_LOAD` aligned.
             - **License:** GPL-3.0-or-later — see `LICENSE` and `THIRD_PARTY_LICENSES.md`.
           files: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release*.apk
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk

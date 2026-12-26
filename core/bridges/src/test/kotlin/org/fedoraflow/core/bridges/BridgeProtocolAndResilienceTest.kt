@@ -272,4 +272,16 @@ class BridgeProtocolAndResilienceTest {
             ClipboardDeduplicator.sha256Hex("different")
         )
     }
+
+    // --- Auto Gboard IME Socket Protocol ---
+
+    @Test
+    fun imeSocketBridgeParsesShowHideAndIgnoresUnknown() {
+        assertEquals(true, ImeSocketBridge.parseImeCommand("SHOW"))
+        assertEquals(true, ImeSocketBridge.parseImeCommand("  show \n"))
+        assertEquals(false, ImeSocketBridge.parseImeCommand("HIDE"))
+        assertEquals(false, ImeSocketBridge.parseImeCommand("hide\r\n"))
+        assertNull(ImeSocketBridge.parseImeCommand(""))
+        assertNull(ImeSocketBridge.parseImeCommand("TOGGLE"))
+    }
 }

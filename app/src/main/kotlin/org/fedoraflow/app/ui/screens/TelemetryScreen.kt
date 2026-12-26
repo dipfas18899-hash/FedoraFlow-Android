@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.fedoraflow.app.BuildConfig
 import org.fedoraflow.app.ui.BridgeKind
 import org.fedoraflow.app.ui.FedoraFlowUiState
 import org.fedoraflow.app.ui.theme.AccentTag
@@ -64,6 +67,7 @@ import org.fedoraflow.app.ui.theme.GlassCard
 import org.fedoraflow.app.ui.theme.StatusPill
 import org.fedoraflow.app.ui.theme.healthColor
 import org.fedoraflow.app.ui.theme.healthLabel
+import org.fedoraflow.app.updater.UpdateUiState
 import org.fedoraflow.core.model.BridgeHealth
 import org.fedoraflow.core.model.BridgeItemStatus
 import org.fedoraflow.core.model.GpuStack
@@ -71,6 +75,7 @@ import org.fedoraflow.core.model.GpuStack
 @Composable
 fun TelemetryScreen(
     state: FedoraFlowUiState,
+    updateState: UpdateUiState,
     isExpanded: Boolean,
     onToggleBridge: (BridgeKind, Boolean) -> Unit,
     onSelectGpuOverride: (GpuStack?) -> Unit,
@@ -78,6 +83,8 @@ fun TelemetryScreen(
     onToggleCameraLens: () -> Unit,
     onCopyAdbCommand: () -> Unit,
     onRefreshHardware: () -> Unit,
+    onRequestBatteryExemption: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val telemetry = state.bridgeTelemetry
@@ -230,6 +237,14 @@ fun TelemetryScreen(
         PhantomProcessHealthCard(
             state = state,
             onCopyAdbCommand = onCopyAdbCommand
+        )
+
+        // 24/7 Battery Exemption & In-App Self-Updater Card
+        PersistenceAndUpdatesCard(
+            isBatteryExempt = state.isBatteryOptimizationExempt,
+            updateState = updateState,
+            onRequestBatteryExemption = onRequestBatteryExemption,
+            onCheckForUpdates = onCheckForUpdates
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -723,6 +738,135 @@ private fun PhantomProcessHealthCard(
                 Text(
                     text = if (state.adbCopiedFeedback) "Copied ADB Command!" else "Copy ADB Command",
                     style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PersistenceAndUpdatesCard(
+    isBatteryExempt: Boolean,
+    updateState: UpdateUiState,
+    onRequestBatteryExemption: () -> Unit,
+    onCheckForUpdates: () -> Unit
+) {
+    val accent = if (isBatteryExempt) FedoraColors.Healthy else FedoraColors.Degraded
+
+    GlassCard(
+        shape = RoundedCornerShape(26.dp),
+        borderTint = accent,
+        contentPadding = 18.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "24/7 Execution & Updates",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Installed v${BuildConfig.VERSION_NAME} · GitHub Releases self-updater",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FedoraColors.TextMuted
+                    )
+                }
+            }
+            StatusPill(
+                label = if (isBatteryExempt) "Unrestricted" else "Battery Limited",
+                color = accent
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (isBatteryExempt) {
+                "Android battery optimizations are disabled for FedoraFlow. Your Linux session stays alive 24/7 when minimized or locked."
+            } else {
+                "Allow unrestricted background battery usage so Android won't terminate FedoraFlow during long sessions or screen lock."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = FedoraColors.TextSecondary
+        )
+
+        updateState.statusMessage?.let { msg ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (updateState.availableUpdate != null) FedoraColors.Healthy else FedoraColors.Secondary
+            )
+        }
+        updateState.errorMessage?.let { err ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = FedoraColors.Error
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (!isBatteryExempt) {
+                Button(
+                    onClick = onRequestBatteryExemption,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = FedoraColors.Degraded,
+                        contentColor = Color(0xFF1E1300)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Exempt Battery", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = onCheckForUpdates,
+                enabled = !updateState.isChecking && !updateState.isDownloading,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, FedoraColors.GlassBorderStart),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = FedoraColors.TextPrimary),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = FedoraColors.Secondary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (updateState.isChecking) "Checking…" else "Check for Updates",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1
                 )
             }
         }

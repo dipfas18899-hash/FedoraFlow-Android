@@ -220,7 +220,7 @@ public class TouchInputHandler {
 
 //        mEdgeSlopInPx = ViewConfiguration.get(/*desktop*/ ctx).getScaledEdgeSlop();
 
-        setInputMode(InputMode.TRACKPAD);
+        setInputMode(InputMode.SIMULATED_TOUCH);
         mDexListener = new DexListener(activity);
         mTouchpadHandler = isTouchpad ? null : new TouchInputHandler(activity, mRenderData, injector, true);
 
@@ -886,6 +886,11 @@ public class TouchInputHandler {
                 if (screenPointLiesOutsideImageBoundary(x, y))
                     return;
                 moveCursorToScreenPoint(x, y);
+            }
+
+            if (pointerCount == 1 && mInputStrategy instanceof InputStrategyInterface.SimulatedTouchInputStrategy) {
+                mInputStrategy.onTap(InputStub.BUTTON_RIGHT);
+                return;
             }
 
             if (mInputStrategy.onPressAndHold(button, false))

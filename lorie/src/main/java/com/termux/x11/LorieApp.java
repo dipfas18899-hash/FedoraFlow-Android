@@ -53,6 +53,16 @@ public class LorieApp extends Application {
             activity.onPreferencesChanged(key);
     };
 
+    /** Shows or hides the soft keyboard (e.g. Gboard) on any active embedded X11 window. */
+    public void setKeyboardVisibleOnActiveWindows(boolean visible) {
+        for (MainActivity activity : MainActivity.getInstances()) {
+            LorieView view = activity.getLorieView();
+            if (view != null) {
+                activity.runOnUiThread(() -> view.setKeyboardVisible(visible));
+            }
+        }
+    }
+
     @Override
     @SuppressLint("ObsoleteSdkInt")
     public void onCreate() {

@@ -4,7 +4,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.termux.x11.LorieApp
+import org.fedoraflow.app.updater.UpdateManager
 import org.fedoraflow.core.bridges.BridgeManager
 import org.fedoraflow.core.bridges.NotificationSocketBridge
 import org.fedoraflow.core.display.FileWatchdogStateStore
@@ -19,8 +22,9 @@ import java.io.File
 /**
  * Process-wide dependency graph for FedoraFlow wired directly to core modules.
  */
-class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+class AppContainer(private val app: FedoraFlowApp) {
+    private val appContext = app.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     val paths: RuntimePaths = RuntimePaths.fromFilesDir(appContext.filesDir)
     val profiler: AndroidHardwareProfiler = AndroidHardwareProfiler(appContext)
@@ -42,6 +46,17 @@ class AppContainer(context: Context) {
             supportedRefreshRates = display?.supportedRefreshRates?.takeIf { it.isNotEmpty() }
                 ?: X11DisplayBridge.REFRESH_RATE_PRESETS
         )
+    }
+    val updateManager: UpdateManager = UpdateManager(appContext)
+
+    init {
+        // Connect Linux AT-SPI2 text-input focus events (/tmp/ime.sock) to Android soft keyboard (Gboard).
+        bridgeManager.imeSocketBridge.setImeVisibilityListener { visible ->
+            mainHandler.post {
+                displayBridge.setKeyboardVisible(visible)
+                app.setKeyboardVisibleOnActiveWindows(visible)
+            }
+        }
     }
 
     companion object {
@@ -75,7 +90,7 @@ class FedoraFlowApp : LorieApp() {
             getString(R.string.notification_channel_session),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps the active Fedora ARM64 desktop session and hardware bridges running."
+            description = "Keeps the active Fedora ARM64 desktop session, hardware bridges, and update monitor running 24/7."
             setShowBadge(false)
         }
 
@@ -87,13 +102,23 @@ class FedoraFlowApp : LorieApp() {
             description = "Notifications forwarded from Fedora Linux apps via D-Bus."
         }
 
+        val updatesChannel = NotificationChannel(
+            CHANNEL_UPDATES_ID,
+            getString(R.string.notification_channel_updates),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Notifies when a newer FedoraFlow release is published on GitHub."
+        }
+
         manager.createNotificationChannel(sessionChannel)
         manager.createNotificationChannel(guestChannel)
+        manager.createNotificationChannel(updatesChannel)
     }
 
     companion object {
         const val CHANNEL_SESSION_ID = "fedoraflow_session"
         const val CHANNEL_GUEST_ID = NotificationSocketBridge.CHANNEL_ID
+        const val CHANNEL_UPDATES_ID = "fedoraflow_updates"
 
         fun from(context: Context): FedoraFlowApp =
             context.applicationContext as FedoraFlowApp

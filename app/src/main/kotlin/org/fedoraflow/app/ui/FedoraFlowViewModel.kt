@@ -4,8 +4,12 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -87,11 +91,12 @@ data class FedoraFlowUiState(
     val logs: List<String> = emptyList(),
     val shizukuInstalled: Boolean = false,
     val isBusy: Boolean = false,
-    val cameraFrontFacing: Boolean = false,
+    val cameraFrontFacing: Boolean = true,
     val sharedFolders: List<SharedFolderInfo> = emptyList(),
     val adbCopiedFeedback: Boolean = false,
     val avfFallbackNote: String? = null,
-    val fedoraVersionLabel: String = "44"
+    val fedoraVersionLabel: String = "44",
+    val isBatteryOptimizationExempt: Boolean = false
 )
 
 /**
@@ -228,10 +233,11 @@ class FedoraFlowViewModel(
         val shizukuInstalled: Boolean = false,
         val phantomGuidance: PhantomProcessMonitor.PhantomProcessGuidance? = null,
         val isBusy: Boolean = false,
-        val cameraFrontFacing: Boolean = false,
+        val cameraFrontFacing: Boolean = true,
         val adbCopiedFeedback: Boolean = false,
         val avfFallbackNote: String? = null,
-        val extraLogs: List<String> = emptyList()
+        val extraLogs: List<String> = emptyList(),
+        val isBatteryOptimizationExempt: Boolean = false
     )
 
     private data class RuntimeSnapshot(
@@ -252,9 +258,12 @@ class FedoraFlowViewModel(
             },
             fedoraVersionLabel = container.runtimeManager.getInstallStatus().fedoraVersion ?: "44",
             shizukuInstalled = PhantomProcessMonitor.isShizukuInstalled(app),
-            phantomGuidance = container.runtimeManager.getPhantomProcessGuidance()
+            phantomGuidance = container.runtimeManager.getPhantomProcessGuidance(),
+            isBatteryOptimizationExempt = queryBatteryOptimizationExempt()
         )
     )
+
+    val updateState = container.updateManager.state
 
     private val _permissionEvents = MutableSharedFlow<PermissionRequestEvent>(extraBufferCapacity = 8)
     val permissionEvents: SharedFlow<PermissionRequestEvent> = _permissionEvents.asSharedFlow()
@@ -356,7 +365,8 @@ class FedoraFlowViewModel(
             sharedFolders = bundle.sharedFolders,
             adbCopiedFeedback = local.adbCopiedFeedback,
             avfFallbackNote = local.avfFallbackNote,
-            fedoraVersionLabel = local.fedoraVersionLabel
+            fedoraVersionLabel = local.fedoraVersionLabel,
+            isBatteryOptimizationExempt = local.isBatteryOptimizationExempt
         )
     }.stateIn(
         scope = viewModelScope,
@@ -739,6 +749,46 @@ class FedoraFlowViewModel(
                 )
             )
         }
+    }
+
+    fun refreshBatteryOptimizationState() {
+        localState.update { it.copy(isBatteryOptimizationExempt = queryBatteryOptimizationExempt()) }
+    }
+
+    fun requestBatteryOptimizationExemption(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val pkg = context.packageName
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$pkg")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(directIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+    }
+
+    fun checkForUpdates() = container.updateManager.checkForUpdates(manual = true)
+
+    fun downloadAndInstallUpdate() = container.updateManager.downloadAndInstall()
+
+    fun dismissUpdateDialog() = container.updateManager.dismissDialog()
+
+    fun openUnknownAppsSettings() = container.updateManager.openUnknownAppsSettings()
+
+    private fun queryBatteryOptimizationExempt(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = app.getSystemService(PowerManager::class.java) ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(app.packageName) }.getOrDefault(false)
     }
 
     private fun hasPermission(permission: String): Boolean =

@@ -56,6 +56,7 @@ import org.fedoraflow.app.ui.screens.DashboardScreen
 import org.fedoraflow.app.ui.screens.TelemetryScreen
 import org.fedoraflow.app.ui.screens.WorkspaceScreen
 import org.fedoraflow.app.ui.theme.FedoraColors
+import org.fedoraflow.app.updater.UpdateAvailableDialog
 
 enum class FedoraRoute(
     val route: String,
@@ -76,6 +77,7 @@ fun FedoraFlowNavHost(
     val context = LocalContext.current
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val isWorkspace = currentDestination?.route == FedoraRoute.Workspace.route
@@ -122,26 +124,31 @@ fun FedoraFlowNavHost(
                 composable(FedoraRoute.Dashboard.route) {
                     DashboardScreen(
                         state = uiState,
+                        updateState = updateState,
                         isExpanded = isExpanded,
                         onInstallAndLaunch = viewModel::installAndLaunch,
                         onLaunchExisting = viewModel::launchExisting,
                         onShutdown = viewModel::shutdownSession,
                         onOpenWorkspace = { navigateTo(FedoraRoute.Workspace) },
                         onSelectDesktop = viewModel::selectDesktop,
-                        onRefreshHardware = viewModel::refreshHardwareProfile
+                        onRefreshHardware = viewModel::refreshHardwareProfile,
+                        onCheckForUpdates = viewModel::checkForUpdates
                     )
                 }
 
                 composable(FedoraRoute.Telemetry.route) {
                     TelemetryScreen(
                         state = uiState,
+                        updateState = updateState,
                         isExpanded = isExpanded,
                         onToggleBridge = viewModel::toggleBridge,
                         onSelectGpuOverride = viewModel::selectGpuOverride,
                         onRetryGpu = viewModel::retryGpuAcceleration,
                         onToggleCameraLens = viewModel::toggleCameraLens,
                         onCopyAdbCommand = { viewModel.copyAdbCommand(context) },
-                        onRefreshHardware = viewModel::refreshHardwareProfile
+                        onRefreshHardware = viewModel::refreshHardwareProfile,
+                        onRequestBatteryExemption = { viewModel.requestBatteryOptimizationExemption(context) },
+                        onCheckForUpdates = viewModel::checkForUpdates
                     )
                 }
 
@@ -152,6 +159,7 @@ fun FedoraFlowNavHost(
                         onOpenNativeHost = { viewModel.openNativeX11Host(context) },
                         onRetryGpu = viewModel::retryGpuAcceleration,
                         onReconnectMedia = viewModel::reconnectMediaBridges,
+                        onToggleCameraLens = viewModel::toggleCameraLens,
                         onUpdateScaling = viewModel::updateScaling,
                         onSetTouchMode = viewModel::setTouchMode,
                         onShutdown = viewModel::shutdownSession,
@@ -328,5 +336,12 @@ fun FedoraFlowNavHost(
                 }
             }
         }
+
+        UpdateAvailableDialog(
+            state = updateState,
+            onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+            onAllowUnknownApps = viewModel::openUnknownAppsSettings,
+            onDismiss = viewModel::dismissUpdateDialog
+        )
     }
 }

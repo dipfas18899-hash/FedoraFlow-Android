@@ -7,6 +7,37 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+    if (versionPropsFile.isFile) {
+        versionPropsFile.inputStream().use { load(it) }
+    }
+}
+val propMajor = versionProps.getProperty("VERSION_MAJOR", "1").trim().toIntOrNull() ?: 1
+val propMinor = versionProps.getProperty("VERSION_MINOR", "1").trim().toIntOrNull() ?: 1
+val propPatch = versionProps.getProperty("VERSION_PATCH", "0").trim().toIntOrNull() ?: 0
+
+val resolvedVersionName: String = (project.findProperty("versionName") as String?)
+    ?.trim()
+    ?.removePrefix("v")
+    ?.takeIf { it.isNotEmpty() }
+    ?: "$propMajor.$propMinor.$propPatch"
+
+val resolvedVersionCode: Int = (project.findProperty("versionCode") as String?)
+    ?.trim()
+    ?.toIntOrNull()
+    ?: run {
+        val parts = resolvedVersionName.substringBefore("-").split(".")
+        val maj = parts.getOrNull(0)?.toIntOrNull() ?: propMajor
+        val min = parts.getOrNull(1)?.toIntOrNull() ?: propMinor
+        val pat = parts.getOrNull(2)?.toIntOrNull() ?: propPatch
+        (maj * 10_000) + (min * 100) + pat
+    }
+
+base {
+    archivesName.set("FedoraFlow-v$resolvedVersionName")
+}
+
 android {
     namespace = "org.fedoraflow.app"
     compileSdk = libs.versions.compileSdk.get().toInt()
@@ -16,8 +47,10 @@ android {
         applicationId = "org.fedoraflow.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+
+        buildConfigField("String", "GITHUB_REPO", "\"dipfas18899-hash/FedoraFlow-Android\"")
 
         ndk {
             abiFilters += "arm64-v8a"

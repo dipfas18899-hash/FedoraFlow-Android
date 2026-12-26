@@ -1,5 +1,6 @@
 package org.fedoraflow.app
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import org.fedoraflow.app.ui.FedoraFlowNavHost
 import org.fedoraflow.app.ui.FedoraFlowViewModel
 import org.fedoraflow.app.ui.theme.FedoraFlowTheme
+import org.fedoraflow.app.updater.UpdateManager
 
 class MainActivity : ComponentActivity() {
 
@@ -57,6 +59,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        handleUpdateIntent(intent)
+        // Check GitHub Releases automatically on launch.
+        FedoraFlowApp.from(this).container.updateManager.checkForUpdates(manual = false)
+
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val configuration = LocalConfiguration.current
@@ -70,6 +76,30 @@ class MainActivity : ComponentActivity() {
                     isExpanded = isExpanded
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        FedoraFlowApp.from(this).container.updateManager.setAppInForeground(true)
+        viewModel.refreshBatteryOptimizationState()
+    }
+
+    override fun onStop() {
+        FedoraFlowApp.from(this).container.updateManager.setAppInForeground(false)
+        super.onStop()
+    }
+
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateManager.EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            intent.removeExtra(UpdateManager.EXTRA_OPEN_UPDATE_DIALOG)
+            FedoraFlowApp.from(this).container.updateManager.showDialogIfUpdateAvailable()
         }
     }
 }

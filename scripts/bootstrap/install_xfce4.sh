@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FedoraFlow-Android — Minimal Fedora XFCE4 desktop installation (idempotent).
+# FedoraFlow-Android — Minimal stock Fedora XFCE4 desktop installation (idempotent).
 set -euo pipefail
 
 export container="${container:-proot-distro}"
@@ -25,7 +25,7 @@ main() {
         exit 0
     fi
 
-    # Edit this list to customize the minimal XFCE4 package footprint.
+    # Pure stock ARM Fedora XFCE4 package set using Fedora 44 split X11 utilities.
     local packages=(
         xfce4-session
         xfwm4
@@ -38,21 +38,31 @@ main() {
         xfce4-notifyd
         dbus-x11
         xorg-x11-xinit
-        xorg-x11-server-utils
-        xorg-x11-utils
+        xrandr
+        xrdb
+        xset
+        xsetroot
+        xhost
+        xmodmap
+        xdpyinfo
+        xprop
+        xwininfo
         dejavu-sans-fonts
         dejavu-sans-mono-fonts
         adwaita-icon-theme
         xdg-utils
+        at-spi2-core
+        python3-pyatspi
     )
 
-    log "Installing minimal XFCE4 desktop (${#packages[@]} packages)..."
-    dnf install -y --setopt=install_weak_deps=False "${packages[@]}"
+    log "Installing stock Fedora XFCE4 desktop (${#packages[@]} packages)..."
+    dnf install -y --skip-unavailable --setopt=install_weak_deps=False "${packages[@]}"
 
     # Keep sudo readable by PRoot's loader in case it was pulled in or updated.
     chmod u+r,a+rx /usr/bin/sudo 2>/dev/null || true
 
-    # Disable xfwm4 compositing by default for lower latency on software/mobile X11 backends.
+    # Disable xfwm4 compositing for low latency on mobile X11 while preserving
+    # pure default Linux window controls and Fedora's stock XFCE4 theme/layout.
     local xfconf_dir="${HOME:-/root}/.config/xfce4/xfconf/xfce-perchannel-xml"
     local xfwm_xml="${xfconf_dir}/xfwm4.xml"
     if [[ ! -f "${xfwm_xml}" ]]; then
@@ -63,6 +73,7 @@ main() {
   <property name="general" type="empty">
     <property name="use_compositing" type="bool" value="false"/>
     <property name="vblank_mode" type="string" value="off"/>
+    <property name="button_layout" type="string" value="O|HMC"/>
   </property>
 </channel>
 EOF

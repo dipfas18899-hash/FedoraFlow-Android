@@ -8,13 +8,22 @@
 
 ## Download APK
 
-Prebuilt `arm64-v8a` APKs are compiled automatically by GitHub Actions on every push to `main` and version tag (`v*`):
+Prebuilt `arm64-v8a` APKs are automatically versioned (Semantic Versioning `MAJOR.MINOR.PATCH` wired into Gradle and GitHub Actions) and published on every push to `main` or version tag (`v*.*.*`):
 
 - **Latest Release Page:** [github.com/dipfas18899-hash/FedoraFlow-Android/releases/latest](https://github.com/dipfas18899-hash/FedoraFlow-Android/releases/latest)
-- **Installable APK (debug-signed):** `app-debug.apk`
-- **Release APK (unsigned / keystore-ready):** `app-release-unsigned.apk`
+- **Installable APK (debug-signed):** `FedoraFlow-vX.Y.Z-debug.apk`
+- **Release APK (unsigned / keystore-ready):** `FedoraFlow-vX.Y.Z-release-unsigned.apk`
 
 > **Requirements:** Android 9.0–16 (API 28–36), **ARM64 (`arm64-v8a`)** CPU, ~3 GB+ free internal storage recommended for Fedora + XFCE4/LXQt.
+
+---
+
+## Key Capabilities
+
+- **Stock ARM Fedora 44 Desktop:** Pure, unmodified Fedora XFCE4 (default) or LXQt session with standard Linux window controls (`O|HMC`) — no macOS themes, docks, or traffic-light buttons inside Linux. Uses Fedora 44 split X11 utilities (`xrandr`, `xrdb`, `xset`, `xsetroot`, `xhost`, `xmodmap`, `xdpyinfo`, `xprop`, `xwininfo`) with `--skip-unavailable` resilience.
+- **Touch-First Controls & Automatic Gboard:** Direct tap-to-click, touch-and-drag, long-press right-click, and two-finger scroll enabled by default. An AT-SPI2 focus watcher (`fedoraflow_ime_helper.py` over `<sharedTmp>/ime.sock`) automatically shows/hides Android's soft keyboard when Linux text inputs gain or lose focus, alongside a manual keyboard toggle in the workspace overlay.
+- **24/7 Persistent Execution:** Runs inside a `FOREGROUND_SERVICE_SPECIAL_USE` foreground service with a partial `WakeLock`, persistent status notification with one-tap **Stop**, and a battery-optimization exemption prompt in the Hardware tab.
+- **Automated SemVer & Bitwarden-Style Self-Updater:** `version.properties` plus Conventional Commit bumping in `.github/workflows/android-release.yml` produces monotonically versioned tags (`vX.Y.Z`) and APKs. The built-in updater checks GitHub Releases on launch, manually, and every 6 hours in the background — showing a pop-up dialog (or background notification) with changelog, live download progress, `REQUEST_INSTALL_PACKAGES` permission guidance, and automatic `FileProvider` install handoff.
 
 ---
 
@@ -28,8 +37,8 @@ flowchart TD
     RT[":core:runtime (AVF VM & Universal PRoot)"]
     DISP[":core:display (GPU Config & Crash Watchdog)"]
     LORIE[":lorie (Embedded termux/termux-x11 NDK 29)"]
-    BR[":core:bridges (Audio, Camera, D-Bus, Clipboard)"]
-    FED["Fedora 44 ARM64 (XFCE4 / LXQt)"]
+    BR[":core:bridges (Audio, Camera, D-Bus, IME, Clipboard)"]
+    FED["Fedora 44 ARM64 (Stock XFCE4 / LXQt)"]
 
     UI --> MODEL
     UI --> PROF
@@ -48,7 +57,7 @@ flowchart TD
 
 ### Dual-Mode Execution Engine
 - **Mode A · AVF Linux VM (when supported & authorized):** Inspects `/apex/com.android.virt`, `android.system.virtualmachine`, and `/dev/kvm`; generates AOSP-compliant `u_boot_vm_config.json` with `cpu_topology: "match_host"`, 50% host RAM allocation, `auto_memory_balloon`, `virglrenderer`, `user` networking, and shared `/sdcard`. Note that standard non-root apps lack `USE_CUSTOM_VIRTUAL_MACHINE`, and Qualcomm Snapdragon 8 Elite devices block unsigned custom VMs at firmware level — FedoraFlow detects this automatically and guides Shizuku/ADB execution or falls back cleanly to Mode B.
-- **Mode B · Universal PRoot (default fallback):** Bundles standalone, SHA-256-verified `proot` (`libproot.so`, `libproot-loader.so`, `libtalloc.so`, `libandroid-shmem.so`) extracted via `useLegacyPackaging = true` (all 16 KiB `PT_LOAD` aligned). Mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, shared `/tmp`, and Android `Downloads`/`Documents`; applies `container=proot-distro`, DNS sync, Fedora `sudo` execute-only readability fix, and Chromium/Electron `--no-sandbox` exports.
+- **Mode B · Universal PRoot (default fallback):** Bundles standalone, SHA-256-verified `proot` (`libproot.so`, `libproot-loader.so`, `libtalloc.so`, `libandroid-shmem.so`) extracted via `useLegacyPackaging = true` (all 16 KiB `PT_LOAD` aligned). Mounts `/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, shared `/tmp`, and Android `Downloads`/`Documents`; applies `container=proot-distro`, DNS sync, Fedora `sudo` execute-only readability fix, and Chromium/Electron `--no-sandbox` exports. Existing Fedora rootfs installs are preserved across app updates while bootstrap scripts are refreshed atomically.
 
 ### Hardware-Matched GPU Acceleration & Fallback
 - **Qualcomm Adreno:** Mesa Turnip + Zink (`GALLIUM_DRIVER=zink`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `TU_DEBUG=noconform`, Vulkan ICD discovery).
@@ -59,8 +68,9 @@ flowchart TD
 | Bridge | Transport | Details |
 |---|---|---|
 | **Audio** | `tcp:127.0.0.1:4713` + `pulse.sock` | In-app PulseAudio `17.0-5` with `module-aaudio-sink` (automatic `module-sles-sink` fallback) and `module-sles-source` mic input. |
-| **Camera** | `<sharedTmp>/camera.sock` | On-demand CameraX `ImageAnalysis` streaming multipart MJPEG frames only while a Fedora client is connected (`scripts/bootstrap/fedoraflow_camera_helper.sh`). |
-| **Notifications** | `<sharedTmp>/notify.sock` | 4-byte BE length-prefixed UTF-8 JSON (2 MiB cap) bridged from guest D-Bus daemon (`scripts/bootstrap/fedoraflow_notify_daemon.py`) to Android `NotificationManager`. |
+| **Camera** | `<sharedTmp>/camera.sock` | On-demand CameraX `ImageAnalysis` defaulting to the **front-facing camera** with live front/rear flip (without restarting Fedora) and graceful missing-lens fallback (`scripts/bootstrap/fedoraflow_camera_helper.sh`). |
+| **Notifications** | `<sharedTmp>/notify.sock` | 4-byte BE length-prefixed UTF-8 JSON (2 MiB cap) bridged from guest D-Bus daemon (`scripts/bootstrap/fedoraflow_notify_daemon.py`) to Android `NotificationManagerCompat` with API 33+ `POST_NOTIFICATIONS` checks. |
+| **Auto Gboard IME** | `<sharedTmp>/ime.sock` | AT-SPI2 focus watcher (`scripts/bootstrap/fedoraflow_ime_helper.py`) emitting `SHOW`/`HIDE` signals to open Android's soft keyboard when Linux text fields focus. |
 | **Clipboard & Storage** | `<sharedTmp>/clip.sock` + bind mounts | Hash-deduplicated, rate-limited bidirectional clipboard sync plus shared Android `Downloads` / `Documents`. |
 
 ### Phantom Process Killer (Signal 9) Health Monitor
@@ -101,15 +111,15 @@ bash scripts/native/fetch_native_payloads.sh
 # 2. Verify ELF PT_LOAD 16 KiB alignment
 python3 scripts/verify_16k_alignment.py app/src/main/jniLibs/arm64-v8a app/src/main/assets/pulseaudio
 
-# 3. Run unit tests, Android Lint, and build APKs
+# 3. Run unit tests, Android Lint, and build APKs (version read from version.properties)
 ./gradlew testDebugUnitTest
 ./gradlew :app:lintDebug
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
 
-Outputs:
-- `app/build/outputs/apk/debug/app-debug.apk`
-- `app/build/outputs/apk/release/app-release-unsigned.apk`
+Outputs (using `version.properties` SemVer, e.g. `1.1.0`):
+- `app/build/outputs/apk/debug/FedoraFlow-v1.1.0-debug.apk`
+- `app/build/outputs/apk/release/FedoraFlow-v1.1.0-release-unsigned.apk`
 
 ### Optional Signed Release in GitHub Actions
 Configure repository secrets `FEDORAFLOW_KEYSTORE_BASE64`, `FEDORAFLOW_KEYSTORE_PASSWORD`, `FEDORAFLOW_KEY_ALIAS`, and `FEDORAFLOW_KEY_PASSWORD` — `.github/workflows/android-release.yml` automatically decodes and signs the release APK when present.

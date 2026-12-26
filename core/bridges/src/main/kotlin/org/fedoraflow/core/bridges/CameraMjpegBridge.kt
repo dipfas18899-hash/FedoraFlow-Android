@@ -43,7 +43,7 @@ data class CameraBridgeConfig(
     val maxHeight: Int = 720,
     val jpegQuality: Int = 75,
     val maxFps: Int = 24,
-    val useFrontCamera: Boolean = false
+    val useFrontCamera: Boolean = true
 )
 
 /**
@@ -75,6 +75,8 @@ class CameraMjpegBridge(
 
     @Volatile
     private var config: CameraBridgeConfig = CameraBridgeConfig()
+
+    fun currentConfig(): CameraBridgeConfig = config
 
     @Volatile
     private var lifecycleOwner: LifecycleOwner? = null
@@ -361,14 +363,30 @@ class CameraMjpegBridge(
                         processFrame(imageProxy)
                     }
 
-                    val facing = if (currentConfig.useFrontCamera) {
+                    val preferredFacing = if (currentConfig.useFrontCamera) {
                         CameraSelector.LENS_FACING_FRONT
                     } else {
                         CameraSelector.LENS_FACING_BACK
                     }
-                    val selector = CameraSelector.Builder()
-                        .requireLensFacing(facing)
+                    val preferredSelector = CameraSelector.Builder()
+                        .requireLensFacing(preferredFacing)
                         .build()
+                    val fallbackFacing = if (preferredFacing == CameraSelector.LENS_FACING_FRONT) {
+                        CameraSelector.LENS_FACING_BACK
+                    } else {
+                        CameraSelector.LENS_FACING_FRONT
+                    }
+                    val fallbackSelector = CameraSelector.Builder()
+                        .requireLensFacing(fallbackFacing)
+                        .build()
+                    val selector = when {
+                        provider.hasCamera(preferredSelector) -> preferredSelector
+                        provider.hasCamera(fallbackSelector) -> {
+                            config = config.copy(useFrontCamera = fallbackFacing == CameraSelector.LENS_FACING_FRONT)
+                            fallbackSelector
+                        }
+                        else -> throw IllegalStateException("No camera hardware available on device")
+                    }
 
                     provider.bindToLifecycle(owner, selector, analysis)
                     imageAnalysis = analysis

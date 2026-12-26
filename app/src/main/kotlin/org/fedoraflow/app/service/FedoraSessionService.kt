@@ -1,6 +1,7 @@
 package org.fedoraflow.app.service
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
@@ -68,6 +69,7 @@ class FedoraSessionService : LifecycleService() {
 
     private val stopping = AtomicBoolean(false)
     private var notificationObserverStarted = false
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -94,8 +96,10 @@ class FedoraSessionService : LifecycleService() {
 
             ACTION_START, null -> {
                 stopping.set(false)
+                acquireWakeLock()
                 promoteForeground(container.runtimeManager.statusMessage.value)
                 container.bridgeManager.startEnabledBridges(this)
+                container.updateManager.startPeriodicChecks()
                 observeSessionStatus()
                 return START_STICKY
             }
@@ -108,9 +112,39 @@ class FedoraSessionService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         val container = FedoraFlowApp.from(this).container
+        container.updateManager.stopPeriodicChecks()
         container.bridgeManager.attachCameraLifecycleOwner(null)
         super.onDestroy()
+    }
+
+    // Intentional 24/7 foreground-service WakeLock; released deterministically on ACTION_STOP or onDestroy.
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = getSystemService(android.os.PowerManager::class.java) ?: return
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(
+                    android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                    "FedoraFlow:SessionWakeLock"
+                ).apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to acquire partial WakeLock: ${err.message}")
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+        wakeLock = null
     }
 
     private fun observeSessionStatus() {
@@ -161,9 +195,11 @@ class FedoraSessionService : LifecycleService() {
         if (!stopping.compareAndSet(false, true)) return
         val container = FedoraFlowApp.from(this).container
         lifecycleScope.launch {
+            runCatching { container.updateManager.stopPeriodicChecks() }
             runCatching { container.runtimeManager.stopSession() }
             runCatching { container.bridgeManager.stopAll() }
             runCatching { container.displayBridge.stopEmbeddedServer() }
+            releaseWakeLock()
             ServiceCompat.stopForeground(this@FedoraSessionService, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

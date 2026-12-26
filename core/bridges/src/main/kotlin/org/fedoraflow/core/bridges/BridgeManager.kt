@@ -34,6 +34,7 @@ class BridgeManager(
     val cameraBridge = CameraMjpegBridge(appContext, sharedTmpDir, scope)
     val notificationBridge = NotificationSocketBridge(appContext, sharedTmpDir, scope)
     val clipboardStorageBridge = ClipboardStorageBridge(appContext, sharedTmpDir, scope)
+    val imeSocketBridge = ImeSocketBridge(sharedTmpDir, scope)
 
     private val gpuStatus = MutableStateFlow(
         BridgeItemStatus(
@@ -88,7 +89,7 @@ class BridgeManager(
             pulseAudioBridge.start(audioConfig, audioCapabilities)
         }
         if (cameraBridge.status.value.enabled) {
-            cameraBridge.start(lifecycleOwner)
+            cameraBridge.start(lifecycleOwner, cameraBridge.currentConfig())
         }
         if (notificationBridge.status.value.enabled) {
             notificationBridge.start()
@@ -96,6 +97,7 @@ class BridgeManager(
         if (clipboardStorageBridge.status.value.enabled) {
             clipboardStorageBridge.start()
         }
+        imeSocketBridge.start()
     }
 
     fun stopAll() {
@@ -103,6 +105,7 @@ class BridgeManager(
         cameraBridge.stop()
         notificationBridge.stop(enabled = notificationBridge.status.value.enabled)
         clipboardStorageBridge.stop(enabled = clipboardStorageBridge.status.value.enabled)
+        imeSocketBridge.stop()
         gpuStatus.value = gpuStatus.value.copy(
             health = BridgeHealth.STOPPED,
             detail = "Session stopped"
@@ -166,7 +169,7 @@ class BridgeManager(
     // --- Camera controls ---
     fun startCamera(
         lifecycleOwner: LifecycleOwner? = null,
-        config: CameraBridgeConfig = CameraBridgeConfig()
+        config: CameraBridgeConfig = cameraBridge.currentConfig()
     ) {
         cameraBridge.start(lifecycleOwner, config)
     }

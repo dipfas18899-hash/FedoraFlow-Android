@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -94,6 +95,7 @@ fun WorkspaceScreen(
     onOpenNativeHost: () -> Unit,
     onRetryGpu: () -> Unit,
     onReconnectMedia: () -> Unit,
+    onToggleCameraLens: () -> Unit,
     onUpdateScaling: (Int) -> Unit,
     onSetTouchMode: (DisplayTouchMode) -> Unit,
     onShutdown: () -> Unit,
@@ -369,6 +371,26 @@ fun WorkspaceScreen(
                         )
 
                         FilterChip(
+                            selected = display.touchMode == DisplayTouchMode.SIMULATED_TOUCH,
+                            onClick = { onSetTouchMode(DisplayTouchMode.SIMULATED_TOUCH) },
+                            shape = CircleShape,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.TouchApp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Touch-First", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.55f),
+                                selectedContainerColor = FedoraColors.PrimaryContainer,
+                                labelColor = FedoraColors.TextSecondary,
+                                selectedLabelColor = FedoraColors.Secondary
+                            )
+                        )
+
+                        FilterChip(
                             selected = display.touchMode == DisplayTouchMode.TRACKPAD,
                             onClick = { onSetTouchMode(DisplayTouchMode.TRACKPAD) },
                             shape = CircleShape,
@@ -379,7 +401,7 @@ fun WorkspaceScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
-                            label = { Text("Touchpad", style = MaterialTheme.typography.labelMedium) },
+                            label = { Text("Trackpad", style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.55f),
                                 selectedContainerColor = FedoraColors.PrimaryContainer,
@@ -400,6 +422,31 @@ fun WorkspaceScreen(
                                 )
                             },
                             label = { Text("Direct Touch", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.55f),
+                                selectedContainerColor = FedoraColors.PrimaryContainer,
+                                labelColor = FedoraColors.TextSecondary,
+                                selectedLabelColor = FedoraColors.Secondary
+                            )
+                        )
+
+                        FilterChip(
+                            selected = state.cameraFrontFacing,
+                            onClick = onToggleCameraLens,
+                            shape = CircleShape,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cameraswitch,
+                                    contentDescription = "Flip camera",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (state.cameraFrontFacing) "Cam: Front" else "Cam: Rear",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.55f),
                                 selectedContainerColor = FedoraColors.PrimaryContainer,

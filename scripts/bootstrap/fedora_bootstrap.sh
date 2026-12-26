@@ -167,7 +167,7 @@ main() {
     configure_dnf
 
     log "Installing base FedoraFlow packages..."
-    dnf install -y --setopt=install_weak_deps=False \
+    dnf install -y --skip-unavailable --setopt=install_weak_deps=False \
         dbus-x11 \
         python3-dbus \
         python3-gobject \
