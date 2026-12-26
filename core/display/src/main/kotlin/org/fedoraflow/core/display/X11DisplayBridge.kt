@@ -823,13 +823,14 @@ class X11DisplayBridge(
                 rw == 5 && rh == 8 -> "10:16"
                 rw <= 32 && rh <= 32 -> "$rw:$rh"
                 else -> {
-                val normalized = width.toFloat() / height.toFloat()
-                if (normalized >= 1f) {
-                    val x10 = (normalized * 10f).roundToInt() / 10f
-                    "${trimDecimal(x10)}:1"
-                } else {
-                    val y10 = ((1f / normalized) * 10f).roundToInt() / 10f
-                    "1:${trimDecimal(y10)}"
+                    val normalized = width.toFloat() / height.toFloat()
+                    if (normalized >= 1f) {
+                        val x10 = (normalized * 10f).roundToInt() / 10f
+                        "${trimDecimal(x10)}:1"
+                    } else {
+                        val y10 = ((1f / normalized) * 10f).roundToInt() / 10f
+                        "1:${trimDecimal(y10)}"
+                    }
                 }
             }
         }
