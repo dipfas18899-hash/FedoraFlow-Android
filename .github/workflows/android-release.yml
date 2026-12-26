@@ -1,0 +1,118 @@
+name: Android Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install host build dependencies for :lorie (bison, flex, patch)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bison flex patch dpkg xz-utils
+
+      - name: Set up Android SDK & NDK 29
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.31.6'
+
+      - name: Cache Termux native payloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/fedoraflow-debs
+          key: termux-debs-${{ hashFiles('scripts/native/termux-lock.json') }}
+
+      - name: Fetch & verify SHA-256-pinned Termux ARM64 payloads
+        run: bash scripts/native/fetch_native_payloads.sh
+
+      - name: Cache Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Decode optional release keystore (if secret configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FEDORAFLOW_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.FEDORAFLOW_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.FEDORAFLOW_KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.FEDORAFLOW_KEY_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            echo "FEDORAFLOW_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "${GITHUB_ENV}"
+            echo "FEDORAFLOW_KEYSTORE_PASSWORD=${KS_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "FEDORAFLOW_KEY_ALIAS=${KS_ALIAS}" >> "${GITHUB_ENV}"
+            echo "FEDORAFLOW_KEY_PASSWORD=${KS_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+          else
+            echo "No release keystore secret configured; will emit app-release-unsigned.apk."
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Verify 16 KiB ELF PT_LOAD alignment on bundled jniLibs
+        run: python3 scripts/verify_16k_alignment.py app/src/main/jniLibs/arm64-v8a app/src/main/assets/pulseaudio
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug :core:model:lintDebug :core:profiler:lintDebug :core:runtime:lintDebug :core:display:lintDebug :core:bridges:lintDebug --stacktrace
+
+      - name: Assemble Debug & Release APKs
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Verify 16 KiB alignment inside built APKs
+        run: |
+          mkdir -p /tmp/apk-check
+          unzip -o -q app/build/outputs/apk/debug/app-debug.apk "lib/arm64-v8a/*.so" -d /tmp/apk-check/debug
+          python3 scripts/verify_16k_alignment.py /tmp/apk-check/debug/lib/arm64-v8a
+          ls -lh app/build/outputs/apk/debug/ app/build/outputs/apk/release/
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FedoraFlow-APKs
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && format('FedoraFlow {0}', github.ref_name) || 'FedoraFlow Latest Build' }}
+          generate_release_notes: true
+          make_latest: "true"
+          prerelease: false
+          body: |
+            ## FedoraFlow ARM64 Android APK
+            - **`app-debug.apk`**: Debug-signed APK ready for direct sideloading on ARM64 Android 9+ (API 28–36) devices.
+            - **`app-release-unsigned.apk`**: Unsigned release build (signed automatically if repository keystore secrets are configured).
+            - **Built with:** JDK 17, Android SDK 36, NDK `29.0.14206865`, embedded `termux-x11` `:lorie`, standalone PRoot 5.1.107.105, PulseAudio 17.0-5 (AAudio/OpenSL ES), 16 KiB ELF PT_LOAD aligned.
+            - **License:** GPL-3.0-or-later — see `LICENSE` and `THIRD_PARTY_LICENSES.md`.
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release*.apk

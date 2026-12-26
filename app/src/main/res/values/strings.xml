@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FedoraFlow</string>
+    <string name="notification_channel_session">FedoraFlow Session</string>
+    <string name="notification_channel_guest">Fedora Desktop Notifications</string>
+</resources>

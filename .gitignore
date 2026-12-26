@@ -1,0 +1,41 @@
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+.gradle/
+.cxx/
+captures/
+.externalNativeBuild/
+
+# Local environment / IDE
+local.properties
+.idea/
+*.iml
+.DS_Store
+*.swp
+*~
+.vscode/
+
+# Signing keys (never commit secrets)
+*.jks
+*.keystore
+signing.properties
+
+# Downloaded caches / temp files
+.cache/
+*.deb
+*.oci.tar.xz
+*.tar.xz.tmp
+
+# Repackaged large binary payloads fetched deterministically by
+# scripts/native/fetch_native_payloads.sh (verified via termux-lock.json).
+# Remove these ignores only if you explicitly wish to commit prebuilt binaries.
+app/src/main/jniLibs/arm64-v8a/*.so
+app/src/main/assets/pulseaudio/lib/*.so*
+app/src/main/assets/pulseaudio/modules/*.so
