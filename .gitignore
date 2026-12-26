@@ -4,9 +4,9 @@
 *.ap_
 *.dex
 *.class
-bin/
-gen/
-out/
+/bin/
+/gen/
+/out/
 build/
 .gradle/
 .cxx/
