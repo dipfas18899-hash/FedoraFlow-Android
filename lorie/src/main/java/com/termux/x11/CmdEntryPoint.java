@@ -302,18 +302,44 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     private static void initEntryPoint() {
         ctx = createContext();
 
-        String path = "lib/" + (android.os.Process.is64Bit() ? Build.SUPPORTED_64_BIT_ABIS[0] : Build.SUPPORTED_32_BIT_ABIS[0]) + "/libXlorie.so";
+        String abi = android.os.Process.is64Bit() ? Build.SUPPORTED_64_BIT_ABIS[0] : Build.SUPPORTED_32_BIT_ABIS[0];
+        String nativeLibDir = System.getenv("FEDORAFLOW_NATIVE_LIB_DIR");
+        if (nativeLibDir != null && !nativeLibDir.isEmpty()) {
+            java.io.File extractedLib = new java.io.File(nativeLibDir, "libXlorie.so");
+            if (extractedLib.isFile()) {
+                try {
+                    System.load(extractedLib.getAbsolutePath());
+                    return;
+                } catch (Throwable e) {
+                    Log.e("CmdEntryPoint", "Failed to dlopen extracted " + extractedLib.getAbsolutePath(), e);
+                    System.err.println("Failed to load extracted native library: " + extractedLib.getAbsolutePath() + " (" + e.getMessage() + ")");
+                }
+            } else {
+                System.err.println("Extracted libXlorie.so not found at: " + extractedLib.getAbsolutePath());
+            }
+        }
+
+        String path = "lib/" + abi + "/libXlorie.so";
         ClassLoader loader = CmdEntryPoint.class.getClassLoader();
         URL res = loader != null ? loader.getResource(path) : null;
         String libPath = res != null ? res.getFile().replace("file:", "") : null;
         if (libPath != null) {
             try {
                 System.load(libPath);
-            } catch (Exception e) {
+                return;
+            } catch (Throwable e) {
                 Log.e("CmdEntryPoint", "Failed to dlopen " + libPath, e);
-                System.err.println("Failed to load native library.");
+                System.err.println("Failed to load native library: " + libPath + " (" + e.getMessage() + ")");
                 System.exit(134);
             }
+        }
+
+        try {
+            System.loadLibrary("Xlorie");
+        } catch (Throwable e) {
+            Log.e("CmdEntryPoint", "Failed to loadLibrary(Xlorie), LD_LIBRARY_PATH=" + System.getenv("LD_LIBRARY_PATH"), e);
+            System.err.println("Missing libXlorie.so (LD_LIBRARY_PATH=" + System.getenv("LD_LIBRARY_PATH") + "): " + e.getMessage());
+            System.exit(127);
         }
     }
 }

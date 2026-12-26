@@ -47,6 +47,7 @@ object ProotCommandBuilder {
         val devShmHostPath: String = "/dev/shm",
         val extraBindMounts: List<BindMount> = emptyList(),
         val extraEnv: Map<String, String> = emptyMap(),
+        val extraProotFlags: List<String> = emptyList(),
         val killOnExit: Boolean = true,
         val link2Symlink: Boolean = true,
         val display: String = DEFAULT_DISPLAY
@@ -94,6 +95,11 @@ object ProotCommandBuilder {
             }
         }
 
+        // Enforce shared X11 tmp/runtime paths regardless of manifest defaults.
+        guestEnv["TMPDIR"] = RuntimePaths.GUEST_TMP_PATH
+        guestEnv["XDG_RUNTIME_DIR"] = RuntimePaths.GUEST_XDG_RUNTIME_DIR
+        guestEnv["DISPLAY"] = spec.display
+
         // Override Fedora's container=oci so tooling recognizes rootless PRoot properly.
         guestEnv["container"] = DEFAULT_CONTAINER_ID
 
@@ -103,6 +109,7 @@ object ProotCommandBuilder {
         val hostEnv = linkedMapOf<String, String>()
         hostEnv["PROOT_LOADER"] = prootLoader
         hostEnv["PROOT_TMP_DIR"] = spec.paths.tmpDir.absolutePath
+        hostEnv["TMPDIR"] = spec.paths.tmpDir.absolutePath
         hostEnv["LD_LIBRARY_PATH"] = ldLibraryPath
         hostEnv.putAll(guestEnv)
 
@@ -122,6 +129,10 @@ object ProotCommandBuilder {
         if (spec.killOnExit) {
             argv += "--kill-on-exit"
         }
+        spec.extraProotFlags
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains('\n') }
+            .forEach { argv += it }
 
         val binds = mutableListOf(
             BindMount("/dev"),

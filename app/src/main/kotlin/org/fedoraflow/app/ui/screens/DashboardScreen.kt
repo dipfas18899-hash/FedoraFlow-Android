@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.fedoraflow.app.BuildConfig
+import org.fedoraflow.app.ai.AiRepairStatus
 import org.fedoraflow.app.ui.FedoraFlowUiState
 import org.fedoraflow.app.ui.FedoraUiLogic
 import org.fedoraflow.app.ui.theme.AccentTag
@@ -99,6 +100,7 @@ import org.fedoraflow.core.model.RuntimeMode
 fun DashboardScreen(
     state: FedoraFlowUiState,
     updateState: UpdateUiState,
+    repairStatus: AiRepairStatus,
     isExpanded: Boolean,
     onInstallAndLaunch: () -> Unit,
     onLaunchExisting: () -> Unit,
@@ -107,6 +109,8 @@ fun DashboardScreen(
     onSelectDesktop: (DesktopEnvironment) -> Unit,
     onRefreshHardware: () -> Unit,
     onCheckForUpdates: () -> Unit,
+    onOpenAiDrawer: () -> Unit,
+    onDismissRepairCard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var consoleExpanded by rememberSaveable { mutableStateOf(false) }
@@ -120,8 +124,10 @@ fun DashboardScreen(
             fedoraVersion = state.fedoraVersionLabel,
             isRunning = state.sessionState.isRunning,
             hasUpdate = updateState.availableUpdate != null,
+            aiActive = repairStatus.active,
             onRefreshHardware = onRefreshHardware,
-            onCheckForUpdates = onCheckForUpdates
+            onCheckForUpdates = onCheckForUpdates,
+            onOpenAiDrawer = onOpenAiDrawer
         )
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -149,6 +155,11 @@ fun DashboardScreen(
                             }
                         },
                         onShutdown = onShutdown
+                    )
+                    AiRepairStatusCard(
+                        status = repairStatus,
+                        onOpenAiDrawer = onOpenAiDrawer,
+                        onDismiss = onDismissRepairCard
                     )
                     DesktopPresetCard(
                         selectedDesktop = state.selectedDesktop,
@@ -198,6 +209,11 @@ fun DashboardScreen(
                     },
                     onShutdown = onShutdown
                 )
+                AiRepairStatusCard(
+                    status = repairStatus,
+                    onOpenAiDrawer = onOpenAiDrawer,
+                    onDismiss = onDismissRepairCard
+                )
                 if (state.isBusy || state.sessionState.stage != InstallStage.IDLE || state.sessionState.errorDetail != null) {
                     SetupStepperCard(state = state)
                 }
@@ -227,8 +243,10 @@ private fun DashboardHeader(
     fedoraVersion: String,
     isRunning: Boolean,
     hasUpdate: Boolean,
+    aiActive: Boolean,
     onRefreshHardware: () -> Unit,
-    onCheckForUpdates: () -> Unit
+    onCheckForUpdates: () -> Unit,
+    onOpenAiDrawer: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -292,6 +310,29 @@ private fun DashboardHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            IconButton(
+                onClick = onOpenAiDrawer,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (aiActive) {
+                            FedoraColors.Secondary.copy(alpha = 0.22f)
+                        } else {
+                            FedoraColors.SurfaceVariant.copy(alpha = 0.7f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (aiActive) FedoraColors.Secondary else FedoraColors.GlassBorderStart,
+                        CircleShape
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Open AI Supervisor",
+                    tint = FedoraColors.Secondary
+                )
+            }
             IconButton(
                 onClick = onCheckForUpdates,
                 modifier = Modifier

@@ -7,6 +7,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.termux.x11.LorieApp
+import org.fedoraflow.app.ai.FedoraFlowAiSupervisor
+import org.fedoraflow.app.appfunctions.FedoraFlowAppFunctions
+import org.fedoraflow.app.controller.FedoraFlowActionController
+import org.fedoraflow.app.firebase.DiagnosticsUploader
+import org.fedoraflow.app.firebase.RemoteConfigManager
+import org.fedoraflow.app.service.X11HostService
 import org.fedoraflow.app.updater.UpdateManager
 import org.fedoraflow.core.bridges.BridgeManager
 import org.fedoraflow.core.bridges.NotificationSocketBridge
@@ -48,6 +54,18 @@ class AppContainer(private val app: FedoraFlowApp) {
         )
     }
     val updateManager: UpdateManager = UpdateManager(appContext)
+    val remoteConfigManager: RemoteConfigManager = RemoteConfigManager(appContext)
+    val diagnosticsUploader: DiagnosticsUploader = DiagnosticsUploader(appContext, paths.diagnosticsDir)
+    val actionController: FedoraFlowActionController = FedoraFlowActionController(appContext, this)
+    val appFunctions: FedoraFlowAppFunctions = FedoraFlowAppFunctions(actionController)
+    val aiSupervisor: FedoraFlowAiSupervisor = FedoraFlowAiSupervisor(
+        context = appContext,
+        controller = actionController,
+        remoteConfig = remoteConfigManager,
+        diagnosticsUploader = diagnosticsUploader,
+        profileProvider = { profiler.loadCachedProfile() },
+        scriptHashesProvider = { runtimeManager.scriptStore.computeScriptHashes() }
+    )
 
     init {
         // Connect Linux AT-SPI2 text-input focus events (/tmp/ime.sock) to Android soft keyboard (Gboard).
@@ -57,6 +75,11 @@ class AppContainer(private val app: FedoraFlowApp) {
                 app.setKeyboardVisibleOnActiveWindows(visible)
             }
         }
+        runCatching { runtimeManager.ensureEditableScriptsSeeded(overwriteExisting = false) }
+        remoteConfigManager.refreshAsync()
+        Thread {
+            runCatching { diagnosticsUploader.flushPendingReports() }
+        }.start()
     }
 
     companion object {
@@ -79,6 +102,31 @@ class FedoraFlowApp : LorieApp() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
+        installUncaughtExceptionDiagnostics()
+    }
+
+    private fun installUncaughtExceptionDiagnostics() {
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val c = container
+                val status = c.actionController.getStatus()
+                val report = c.diagnosticsUploader.buildReport(
+                    failureCategory = "uncaught_exception_${thread.name}",
+                    summary = throwable.message ?: throwable::class.java.simpleName,
+                    deviceProfile = c.profiler.loadCachedProfile(),
+                    activeRenderer = status.activeRendererMode,
+                    activeScriptHashes = c.runtimeManager.scriptStore.computeScriptHashes(),
+                    x11SocketStatus = if (status.x11SocketExists) "exists:${status.x11SocketPath}" else "missing:${status.x11SocketPath}",
+                    x11Phase = status.x11Phase,
+                    autoHealAttempts = c.aiSupervisor.repairStatus.value.attempt,
+                    logs = c.actionController.getStageConsoleLogs(200),
+                    throwable = throwable
+                )
+                c.diagnosticsUploader.recordAndUpload(report)
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
     }
 
     private fun createNotificationChannels() {
@@ -91,6 +139,15 @@ class FedoraFlowApp : LorieApp() {
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Keeps the active Fedora ARM64 desktop session, hardware bridges, and update monitor running 24/7."
+            setShowBadge(false)
+        }
+
+        val x11HostChannel = NotificationChannel(
+            X11HostService.CHANNEL_ID,
+            getString(R.string.notification_channel_x11_host),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Keeps FedoraFlow's embedded Display :0 X11 server alive in the background."
             setShowBadge(false)
         }
 
@@ -111,6 +168,7 @@ class FedoraFlowApp : LorieApp() {
         }
 
         manager.createNotificationChannel(sessionChannel)
+        manager.createNotificationChannel(x11HostChannel)
         manager.createNotificationChannel(guestChannel)
         manager.createNotificationChannel(updatesChannel)
     }

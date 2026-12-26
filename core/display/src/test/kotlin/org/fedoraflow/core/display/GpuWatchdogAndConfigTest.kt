@@ -86,10 +86,11 @@ class GpuWatchdogAndConfigTest {
         assertEquals(angleIcd, config.envVars["VK_ICD_FILENAMES"])
         assertEquals(angleIcd, config.envVars["VK_DRIVER_FILES"])
         assertEquals("1", config.envVars["MESA_VK_IGNORE_CONFORMANCE_WARNING"])
-        // Stale Turnip / LLVMpipe env vars must be stripped.
+        assertEquals("0", config.envVars["LIBGL_ALWAYS_SOFTWARE"])
+        assertEquals("1", config.envVars["LIBGL_DRI3_DISABLE"])
+        // Stale Turnip env vars must be stripped.
         assertNull(config.envVars["TU_DEBUG"])
         assertNull(config.envVars["ZINK_DESCRIPTORS"])
-        assertNull(config.envVars["LIBGL_ALWAYS_SOFTWARE"])
     }
 
     @Test
@@ -115,9 +116,10 @@ class GpuWatchdogAndConfigTest {
         assertTrue(config.overrideApplied)
         assertEquals("1", config.envVars["LIBGL_ALWAYS_SOFTWARE"])
         assertEquals("llvmpipe", config.envVars["GALLIUM_DRIVER"])
+        assertEquals("llvmpipe", config.envVars["MESA_LOADER_DRIVER_OVERRIDE"])
+        assertEquals("1", config.envVars["LIBGL_DRI3_DISABLE"])
         assertEquals("16", config.envVars["LP_NUM_THREADS"])
         assertNull(config.envVars["TU_DEBUG"])
-        assertNull(config.envVars["MESA_LOADER_DRIVER_OVERRIDE"])
         assertNull(config.envVars["ZINK_DESCRIPTORS"])
         assertNull(config.envVars["VTEST_SOCKET_NAME"])
         assertTrue(config.x11Args.contains("-disable-dri3"))
@@ -282,5 +284,39 @@ class GpuWatchdogAndConfigTest {
         assertEquals("16:10", X11DisplayBridge.formatAspectRatio(2560, 1600))
         assertEquals(120f, X11DisplayBridge.selectBestSupportedRefreshRate(120f, listOf(60f, 90f, 120f)))
         assertEquals(90f, X11DisplayBridge.selectBestSupportedRefreshRate(100f, listOf(60f, 90f, 120f)))
+    }
+
+    @Test
+    fun `cleanStaleLocksAndSockets removes only Display 0 lock and socket`() {
+        val tmpDir = Files.createTempDirectory("ff-x11-locks").toFile()
+        try {
+            val unixDir = File(tmpDir, ".X11-unix").apply { mkdirs() }
+            val lock0 = File(tmpDir, ".X0-lock").apply { writeText("1234\n") }
+            val sock0 = File(unixDir, "X0").apply { writeText("") }
+            val otherFile = File(unixDir, "X1").apply { writeText("") }
+            val keepFile = File(tmpDir, "keep.txt").apply { writeText("ok") }
+
+            val removed = X11DisplayBridge.cleanStaleLocksAndSocketsStatic(tmpDir, displayNumber = 0)
+            assertTrue(removed.contains(".X0-lock"))
+            assertTrue(removed.contains("X0"))
+            assertFalse(lock0.exists())
+            assertFalse(sock0.exists())
+            assertTrue(otherFile.exists())
+            assertTrue(keepFile.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `display bridge tracks X11ConnectionPhase transitions cleanly`() {
+        val bridge = X11DisplayBridge()
+        assertEquals(X11ConnectionPhase.STANDBY, bridge.state.value.connectionPhase)
+        bridge.setConnectionPhase(X11ConnectionPhase.STARTING_X11, "Booting :0", socketReady = false)
+        assertEquals(X11ConnectionPhase.STARTING_X11, bridge.state.value.connectionPhase)
+        assertFalse(bridge.state.value.x11SocketReady)
+        bridge.setConnectionPhase(X11ConnectionPhase.CONNECTING, "Socket ready", socketReady = true)
+        assertEquals(X11ConnectionPhase.CONNECTING, bridge.state.value.connectionPhase)
+        assertTrue(bridge.state.value.x11SocketReady)
     }
 }

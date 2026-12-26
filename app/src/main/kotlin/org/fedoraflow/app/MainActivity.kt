@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import org.fedoraflow.app.service.X11HostService
 import org.fedoraflow.app.ui.FedoraFlowNavHost
 import org.fedoraflow.app.ui.FedoraFlowViewModel
 import org.fedoraflow.app.ui.theme.FedoraFlowTheme
@@ -60,6 +61,8 @@ class MainActivity : ComponentActivity() {
         }
 
         handleUpdateIntent(intent)
+        // Auto-start embedded Display :0 X11 server in its dedicated foreground service.
+        X11HostService.start(this)
         // Check GitHub Releases automatically on launch.
         FedoraFlowApp.from(this).container.updateManager.checkForUpdates(manual = false)
 

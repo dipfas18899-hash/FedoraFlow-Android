@@ -181,6 +181,18 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.ai)
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.config)
+    implementation(libs.firebase.firestore)
+
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.org.json)
+}
+
+// Activate google-services resource generation automatically once google-services.json is placed in app/.
+if (file("google-services.json").isFile) {
+    apply(plugin = "com.google.gms.google-services")
 }

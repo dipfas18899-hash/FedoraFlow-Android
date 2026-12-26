@@ -278,6 +278,7 @@ fun FedoraDisplaySurface(
                 .padding(horizontal = 24.dp)
         ) {
             ConnectionWaitingBanner(
+                phase = bridgeState.connectionPhase,
                 statusMessage = bridgeState.lastStatusMessage,
                 needsLorieActivityHost = mainActivity == null,
                 onLaunchLorieHost = onLaunchLorieHost
@@ -333,15 +334,23 @@ private fun createSurfaceCallback(
 
 @Composable
 private fun ConnectionWaitingBanner(
+    phase: X11ConnectionPhase,
     statusMessage: String,
     needsLorieActivityHost: Boolean,
     onLaunchLorieHost: (() -> Unit)?
 ) {
+    val accent = when (phase) {
+        X11ConnectionPhase.ERROR -> Color(0xFFF87171)
+        X11ConnectionPhase.CONNECTED -> Color(0xFF34D399)
+        X11ConnectionPhase.CONNECTING -> Color(0xFF38BDF8)
+        X11ConnectionPhase.STARTING_X11 -> Color(0xFF60A5FA)
+        X11ConnectionPhase.STANDBY -> Color(0xFF93C5FD)
+    }
     ComposeSurface(
         modifier = Modifier.widthIn(max = 420.dp),
         shape = RoundedCornerShape(20.dp),
         color = Color(0xCC111827),
-        border = BorderStroke(1.dp, Color(0x4460A5FA))
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -352,17 +361,27 @@ private fun ConnectionWaitingBanner(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = Color(0xFF60A5FA)
-                )
+                if (phase == X11ConnectionPhase.STARTING_X11 || phase == X11ConnectionPhase.CONNECTING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = accent
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(accent, CircleShape)
+                    )
+                }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = if (needsLorieActivityHost) {
-                        "Embedded X11 host standby"
-                    } else {
-                        "Waiting for X11 desktop"
+                    text = when {
+                        phase == X11ConnectionPhase.ERROR -> "X11 Host Error"
+                        phase == X11ConnectionPhase.STARTING_X11 -> "Starting embedded X11 (:0)…"
+                        phase == X11ConnectionPhase.CONNECTING -> "Connecting to Display :0…"
+                        needsLorieActivityHost -> "X11 Host: ${phase.label}"
+                        else -> "Waiting for X11 desktop"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
@@ -370,8 +389,8 @@ private fun ConnectionWaitingBanner(
                 )
             }
             Text(
-                text = if (needsLorieActivityHost) {
-                    "Launch the dedicated Termux:X11 display host to render the live Fedora desktop surface."
+                text = if (needsLorieActivityHost && phase == X11ConnectionPhase.STANDBY) {
+                    "Embedded X11 service is starting automatically. Open the Display Host to render Fedora."
                 } else {
                     statusMessage
                 },

@@ -30,7 +30,6 @@
     <application
         android:name=".FedoraFlowApp"
         android:allowBackup="false"
-        android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:icon="@drawable/ic_launcher_foreground"
         android:roundIcon="@drawable/ic_launcher_foreground"
@@ -53,6 +52,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".service.X11HostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the embedded FedoraFlow X11 display server (Display :0) inside the app without external Termux:X11." />
+        </service>
 
         <service
             android:name=".service.FedoraSessionService"

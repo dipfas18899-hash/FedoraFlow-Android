@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.net.Uri
 import android.os.Build
 import android.system.Os
@@ -27,9 +29,34 @@ import kotlinx.coroutines.flow.update
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Explicit Display `:0` handshake lifecycle so UI never hangs silently on `Not connected`.
+ */
+enum class X11ConnectionPhase(val label: String) {
+    STANDBY("Standby"),
+    STARTING_X11("Starting X11"),
+    CONNECTING("Connecting"),
+    CONNECTED("Connected"),
+    ERROR("X11 Error")
+}
+
+/**
+ * Pre-flight binary/library/socket audit run before spawning the embedded X11 subprocess.
+ */
+data class X11PreflightReport(
+    val ok: Boolean,
+    val appProcessPath: String,
+    val nativeLibraryDir: String,
+    val libXlorieLocation: String?,
+    val missingItems: List<String>,
+    val diagnosticLines: List<String>
+)
 
 /**
  * Resolution scaling modes mapped directly onto `:lorie`'s `Prefs.displayResolutionMode` values.
@@ -75,10 +102,15 @@ data class X11ServerCommand(
  */
 data class DisplayBridgeState(
     val connected: Boolean = false,
+    val connectionPhase: X11ConnectionPhase = X11ConnectionPhase.STANDBY,
     val attachedToLorieView: Boolean = false,
     val lorieHostAvailable: Boolean = false,
     val surfaceReady: Boolean = false,
     val serverRunning: Boolean = false,
+    val x11SocketReady: Boolean = false,
+    val x11SocketPath: String = "",
+    val lastExitCode: Int? = null,
+    val preflightOk: Boolean = true,
     val screenWidth: Int = 0,
     val screenHeight: Int = 0,
     val aspectRatioLabel: String = "—",
@@ -91,7 +123,7 @@ data class DisplayBridgeState(
     val clipboardSyncEnabled: Boolean = true,
     val stickyModifiers: Set<StickyModifier> = emptySet(),
     val zoomPercent: Int = 100,
-    val lastStatusMessage: String = "Waiting for X11 client connection"
+    val lastStatusMessage: String = "X11 host standby"
 )
 
 /**
@@ -191,12 +223,19 @@ class X11DisplayBridge(
             view.triggerCallback()
             val requested = view.requestConnection()
             val isConnected = view.connected()
-            _state.update {
-                it.copy(
+            _state.update { current ->
+                val nextPhase = when {
+                    isConnected -> X11ConnectionPhase.CONNECTED
+                    current.serverRunning && current.x11SocketReady -> X11ConnectionPhase.CONNECTING
+                    current.serverRunning -> X11ConnectionPhase.STARTING_X11
+                    else -> current.connectionPhase
+                }
+                current.copy(
                     connected = isConnected,
+                    connectionPhase = nextPhase,
                     lastStatusMessage = when {
-                        isConnected -> "X11 display connected"
-                        requested -> "X11 connection requested; waiting for client"
+                        isConnected -> "X11 display connected (:0)"
+                        requested -> "X11 connection requested; waiting for Display :0"
                         else -> "Waiting for X11 server socket"
                     }
                 )
@@ -207,6 +246,7 @@ class X11DisplayBridge(
             _state.update {
                 it.copy(
                     connected = false,
+                    connectionPhase = X11ConnectionPhase.ERROR,
                     lastStatusMessage = "X11 connect deferred: ${t.message ?: t::class.java.simpleName}"
                 )
             }
@@ -224,17 +264,39 @@ class X11DisplayBridge(
             .getOrNull()
             ?.let { formatAspectRatio(it.numerator, it.denominator) }
         _state.update { current ->
+            val nextPhase = when {
+                isConnected -> X11ConnectionPhase.CONNECTED
+                current.serverRunning && current.x11SocketReady -> X11ConnectionPhase.CONNECTING
+                current.serverRunning -> X11ConnectionPhase.STARTING_X11
+                current.connectionPhase == X11ConnectionPhase.ERROR -> X11ConnectionPhase.ERROR
+                else -> X11ConnectionPhase.STANDBY
+            }
             current.copy(
                 connected = isConnected,
+                connectionPhase = nextPhase,
                 aspectRatioLabel = ratioLabel ?: current.aspectRatioLabel,
                 lastStatusMessage = if (isConnected && !current.connected) {
-                    "X11 display connected"
+                    "X11 display connected (:0)"
                 } else {
                     current.lastStatusMessage
                 }
             )
         }
         return isConnected
+    }
+
+    /**
+     * Marks explicit phase transitions driven by `X11HostService` socket polling.
+     */
+    fun setConnectionPhase(phase: X11ConnectionPhase, message: String, socketReady: Boolean? = null) {
+        _state.update { current ->
+            current.copy(
+                connectionPhase = phase,
+                connected = if (phase == X11ConnectionPhase.CONNECTED) true else if (phase == X11ConnectionPhase.STANDBY || phase == X11ConnectionPhase.ERROR) false else current.connected,
+                x11SocketReady = socketReady ?: current.x11SocketReady,
+                lastStatusMessage = message
+            )
+        }
     }
 
     /**
@@ -586,9 +648,11 @@ class X11DisplayBridge(
         context: Context,
         launchConfig: DisplayLaunchConfig,
         sharedTmpDir: File,
-        xkbConfigRoot: File
+        xkbConfigRoot: File,
+        runtimeLibDir: File? = null
     ): X11ServerCommand {
         val apkPath = context.packageCodePath
+        val nativeLibDir = context.applicationInfo.nativeLibraryDir
         val appProcessBin = if (File("/system/bin/app_process64").exists()) {
             "/system/bin/app_process64"
         } else {
@@ -604,7 +668,19 @@ class X11DisplayBridge(
         val env = LinkedHashMap<String, String>(launchConfig.envVars)
         env["CLASSPATH"] = apkPath
         env["TMPDIR"] = sharedTmpDir.absolutePath
+        env["XDG_RUNTIME_DIR"] = sharedTmpDir.absolutePath
+        env["DISPLAY"] = ":0"
         env["XKB_CONFIG_ROOT"] = xkbConfigRoot.absolutePath
+        env["FEDORAFLOW_NATIVE_LIB_DIR"] = nativeLibDir
+        env["PATH"] = "/system/bin:/system/xbin:/vendor/bin"
+        val ldPaths = buildList {
+            add(nativeLibDir)
+            runtimeLibDir?.let { if (it.isDirectory) add(it.absolutePath) }
+            add("/system/lib64")
+            add("/system/lib")
+            env["LD_LIBRARY_PATH"]?.takeIf { it.isNotBlank() }?.let(::add)
+        }.distinct()
+        env["LD_LIBRARY_PATH"] = ldPaths.joinToString(":")
 
         return X11ServerCommand(
             command = cmd,
@@ -615,33 +691,207 @@ class X11DisplayBridge(
     }
 
     /**
-     * Starts `CmdEntryPoint` in a dedicated subprocess with `TMPDIR` and `XKB_CONFIG_ROOT`
-     * validated and `.X11-unix` pre-created. Never throws; logs errors to [onOutputLine].
+     * Audits required binaries, extracted native libraries, APK fallback payload, writable
+     * `TMPDIR/.X11-unix`, and readable `XKB_CONFIG_ROOT` so failures print exact missing paths
+     * instead of opaque exit code `127`.
+     */
+    fun runPreflightCheck(
+        context: Context,
+        sharedTmpDir: File,
+        xkbConfigRoot: File
+    ): X11PreflightReport {
+        val missing = mutableListOf<String>()
+        val diag = mutableListOf<String>()
+
+        val appProcess64 = File("/system/bin/app_process64")
+        val appProcess32 = File("/system/bin/app_process")
+        val appProcess = when {
+            appProcess64.isFile && appProcess64.canExecute() -> appProcess64
+            appProcess32.isFile && appProcess32.canExecute() -> appProcess32
+            else -> {
+                missing += "/system/bin/app_process64"
+                diag += "PREFLIGHT MISSING: neither /system/bin/app_process64 nor /system/bin/app_process is executable"
+                appProcess64
+            }
+        }
+
+        val nativeDirPath = context.applicationInfo.nativeLibraryDir.orEmpty()
+        val nativeDir = File(nativeDirPath)
+        val extractedXlorie = File(nativeDir, "libXlorie.so")
+        val apkPath = context.packageCodePath
+        val apkHasXlorie = runCatching {
+            ZipFile(apkPath).use { zip ->
+                zip.getEntry("lib/arm64-v8a/libXlorie.so") != null
+            }
+        }.getOrDefault(false)
+
+        val libXlorieLocation = when {
+            extractedXlorie.isFile -> extractedXlorie.absolutePath
+            apkHasXlorie -> "$apkPath!/lib/arm64-v8a/libXlorie.so"
+            else -> {
+                missing += "$nativeDirPath/libXlorie.so"
+                diag += "PREFLIGHT MISSING: libXlorie.so not found in $nativeDirPath or APK ($apkPath)"
+                null
+            }
+        }
+
+        if (extractedXlorie.isFile && !extractedXlorie.canRead()) {
+            missing += extractedXlorie.absolutePath
+            diag += "PREFLIGHT UNREADABLE: ${extractedXlorie.absolutePath}"
+        }
+
+        val tmpReady = ensureDirectory(sharedTmpDir) && ensureDirectory(File(sharedTmpDir, ".X11-unix"))
+        if (!tmpReady) {
+            missing += "${sharedTmpDir.absolutePath}/.X11-unix"
+            diag += "PREFLIGHT UNWRITABLE: ${sharedTmpDir.absolutePath}/.X11-unix"
+        }
+
+        if (!xkbConfigRoot.exists() || !xkbConfigRoot.canRead()) {
+            missing += xkbConfigRoot.absolutePath
+            diag += "PREFLIGHT MISSING: XKB_CONFIG_ROOT unreadable at ${xkbConfigRoot.absolutePath}"
+        }
+
+        diag += "PREFLIGHT: app_process=${appProcess.absolutePath} (ok=${appProcess.canExecute()}), " +
+            "nativeLibraryDir=$nativeDirPath, libXlorie=${libXlorieLocation ?: "MISSING"}, " +
+            "TMPDIR=${sharedTmpDir.absolutePath}, XKB=${xkbConfigRoot.absolutePath}"
+
+        return X11PreflightReport(
+            ok = missing.isEmpty(),
+            appProcessPath = appProcess.absolutePath,
+            nativeLibraryDir = nativeDirPath,
+            libXlorieLocation = libXlorieLocation,
+            missingItems = missing,
+            diagnosticLines = diag
+        )
+    }
+
+    /**
+     * Deletes stale Display locks and sockets (`${sharedTmpDir}/.X0-lock` and `.X11-unix/X0`).
+     */
+    fun cleanStaleLocksAndSockets(sharedTmpDir: File, displayNumber: Int = 0): List<String> =
+        cleanStaleLocksAndSocketsStatic(sharedTmpDir, displayNumber)
+
+    /**
+     * Returns the PID of the running embedded X11 subprocess if alive.
+     */
+    fun activeServerPid(): Long? {
+        val proc = serverProcess ?: return null
+        if (!proc.isAlive) return null
+        return runCatching {
+            val field = proc.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            (field.get(proc) as? Number)?.toLong()
+        }.getOrNull()
+    }
+
+    /**
+     * Actively polls `${sharedTmpDir}/.X11-unix/X<displayNumber>` until it exists and accepts a
+     * Unix domain socket connection (or process exits / timeout expires).
+     */
+    fun awaitX11SocketReady(
+        sharedTmpDir: File,
+        displayNumber: Int = 0,
+        timeoutMs: Long = 10_000L,
+        pollIntervalMs: Long = 150L,
+        isProcessAlive: () -> Boolean = { serverProcess?.isAlive == true },
+        socketProbe: (File) -> Boolean = { file -> probeUnixSocket(file) }
+    ): Boolean {
+        val socketFile = File(sharedTmpDir, ".X11-unix/X$displayNumber")
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!isProcessAlive()) return false
+            if (socketFile.exists() && socketProbe(socketFile)) {
+                _state.update { current ->
+                    current.copy(
+                        x11SocketReady = true,
+                        x11SocketPath = socketFile.absolutePath,
+                        connectionPhase = if (current.connected) {
+                            X11ConnectionPhase.CONNECTED
+                        } else {
+                            X11ConnectionPhase.CONNECTING
+                        },
+                        lastStatusMessage = "Display :$displayNumber socket ready (${socketFile.absolutePath})"
+                    )
+                }
+                return true
+            }
+            try {
+                Thread.sleep(pollIntervalMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        _state.update {
+            it.copy(
+                x11SocketReady = false,
+                x11SocketPath = socketFile.absolutePath,
+                connectionPhase = X11ConnectionPhase.ERROR,
+                lastStatusMessage = "Display :$displayNumber socket timed out after ${timeoutMs}ms"
+            )
+        }
+        return false
+    }
+
+    /**
+     * Starts `CmdEntryPoint` in a dedicated subprocess after cleaning stale Display `:0` locks,
+     * running pre-flight binary/library checks, and setting explicit `LD_LIBRARY_PATH`, `TMPDIR`,
+     * `XDG_RUNTIME_DIR`, `DISPLAY`, and `FEDORAFLOW_NATIVE_LIB_DIR`. Never throws.
      */
     fun startEmbeddedServerSubprocess(
         context: Context,
         launchConfig: DisplayLaunchConfig,
         sharedTmpDir: File,
         xkbConfigRoot: File,
+        runtimeLibDir: File? = null,
+        cleanLocksFirst: Boolean = true,
         onOutputLine: (String) -> Unit = {},
         onExit: (Int) -> Unit = {}
     ): Boolean {
-        stopEmbeddedServer()
+        stopEmbeddedServer(sharedTmpDir = sharedTmpDir, cleanLocks = false)
 
-        if (!ensureDirectory(sharedTmpDir) || !ensureDirectory(File(sharedTmpDir, ".X11-unix"))) {
-            val msg = "Shared TMPDIR is not writable: ${sharedTmpDir.absolutePath}"
-            _state.update { it.copy(serverRunning = false, lastStatusMessage = msg) }
-            onOutputLine(msg)
-            return false
-        }
-        if (!xkbConfigRoot.exists() || !xkbConfigRoot.canRead()) {
-            val msg = "XKB_CONFIG_ROOT is missing or unreadable: ${xkbConfigRoot.absolutePath}"
-            _state.update { it.copy(serverRunning = false, lastStatusMessage = msg) }
-            onOutputLine(msg)
-            return false
+        if (cleanLocksFirst) {
+            val removed = cleanStaleLocksAndSockets(sharedTmpDir, displayNumber = 0)
+            if (removed.isNotEmpty()) {
+                onOutputLine("[x11-host] Cleaned stale X11 locks/sockets: ${removed.joinToString(", ")}")
+            }
         }
 
-        val spec = buildServerLaunchCommand(context, launchConfig, sharedTmpDir, xkbConfigRoot)
+        val preflight = runPreflightCheck(context, sharedTmpDir, xkbConfigRoot)
+        preflight.diagnosticLines.forEach { onOutputLine("[x11-host] $it") }
+        if (!preflight.ok) {
+            val msg = "X11 pre-flight failed — missing: ${preflight.missingItems.joinToString(", ")}"
+            _state.update {
+                it.copy(
+                    serverRunning = false,
+                    connected = false,
+                    x11SocketReady = false,
+                    preflightOk = false,
+                    connectionPhase = X11ConnectionPhase.ERROR,
+                    lastStatusMessage = msg
+                )
+            }
+            onOutputLine("[x11-host] ERROR: $msg")
+            return false
+        }
+
+        runCatching { Os.chmod(sharedTmpDir.absolutePath, 0x3FF) }
+        runCatching { Os.chmod(File(sharedTmpDir, ".X11-unix").absolutePath, 0x3FF) }
+
+        val socketPath = File(sharedTmpDir, ".X11-unix/X0").absolutePath
+        val spec = buildServerLaunchCommand(context, launchConfig, sharedTmpDir, xkbConfigRoot, runtimeLibDir)
+        onOutputLine("[x11-host] Starting embedded X11 (${launchConfig.effectiveStack.displayName}) TMPDIR=${spec.sharedTmpDir}")
+        _state.update {
+            it.copy(
+                preflightOk = true,
+                x11SocketReady = false,
+                x11SocketPath = socketPath,
+                lastExitCode = null,
+                connectionPhase = X11ConnectionPhase.STARTING_X11,
+                lastStatusMessage = "Starting embedded X11 (${launchConfig.effectiveStack.displayName})…"
+            )
+        }
+
         return try {
             val pb = ProcessBuilder(spec.command).apply {
                 directory(sharedTmpDir)
@@ -653,13 +903,14 @@ class X11DisplayBridge(
             _state.update {
                 it.copy(
                     serverRunning = true,
-                    lastStatusMessage = "Embedded X11 server started (${launchConfig.effectiveStack.displayName})"
+                    connectionPhase = X11ConnectionPhase.STARTING_X11,
+                    lastStatusMessage = "Embedded X11 started; waiting for :0 socket"
                 )
             }
             thread(name = "fedoraflow-xlorie-io", isDaemon = true) {
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream)).useLines { lines ->
-                        lines.forEach { onOutputLine(it) }
+                        lines.forEach { onOutputLine("[x11] $it") }
                     }
                 }
                 val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
@@ -670,7 +921,14 @@ class X11DisplayBridge(
                     it.copy(
                         serverRunning = false,
                         connected = false,
-                        lastStatusMessage = "X11 server exited (code $exitCode)"
+                        x11SocketReady = false,
+                        lastExitCode = exitCode,
+                        connectionPhase = if (exitCode == 0) X11ConnectionPhase.STANDBY else X11ConnectionPhase.ERROR,
+                        lastStatusMessage = if (exitCode == 0) {
+                            "X11 server stopped"
+                        } else {
+                            "X11 server exited abnormally (code/signal $exitCode)"
+                        }
                     )
                 }
                 onExit(exitCode)
@@ -679,8 +937,16 @@ class X11DisplayBridge(
         } catch (t: Throwable) {
             val msg = "Failed to launch CmdEntryPoint subprocess: ${t.message ?: t::class.java.simpleName}"
             Log.e(TAG, msg, t)
-            _state.update { it.copy(serverRunning = false, lastStatusMessage = msg) }
-            onOutputLine(msg)
+            _state.update {
+                it.copy(
+                    serverRunning = false,
+                    connected = false,
+                    x11SocketReady = false,
+                    connectionPhase = X11ConnectionPhase.ERROR,
+                    lastStatusMessage = msg
+                )
+            }
+            onOutputLine("[x11-host] ERROR: $msg")
             false
         }
     }
@@ -688,8 +954,6 @@ class X11DisplayBridge(
     /**
      * Starts `libXlorie.so` / [CmdEntryPoint] inside the current process **only** when
      * [isolatedProcessConfirmed] is `true` (e.g., inside a dedicated `:x11` service process).
-     * Refuses to run inside the main UI process because `cmdentrypoint.cpp` overrides `exit()`
-     * and `abort()` to call `_exit()`.
      */
     fun startInProcessCmdEntryPoint(
         launchConfig: DisplayLaunchConfig,
@@ -710,6 +974,7 @@ class X11DisplayBridge(
         }
         return try {
             Os.setenv("TMPDIR", sharedTmpDir.absolutePath, true)
+            Os.setenv("XDG_RUNTIME_DIR", sharedTmpDir.absolutePath, true)
             Os.setenv("XKB_CONFIG_ROOT", xkbConfigRoot.absolutePath, true)
             for ((k, v) in launchConfig.envVars) {
                 Os.setenv(k, v, true)
@@ -718,10 +983,10 @@ class X11DisplayBridge(
             val ctor = CmdEntryPoint::class.java.getDeclaredConstructor(Array<String>::class.java)
             ctor.isAccessible = true
             val entry = ctor.newInstance(launchConfig.x11Args.toTypedArray() as Any) as CmdEntryPoint
-            // Constructor already invokes start(args); ensure running flag reflects success.
             _state.update {
                 it.copy(
                     serverRunning = true,
+                    connectionPhase = X11ConnectionPhase.STARTING_X11,
                     lastStatusMessage = "In-process CmdEntryPoint started (${entry.javaClass.simpleName})"
                 )
             }
@@ -731,6 +996,7 @@ class X11DisplayBridge(
             _state.update {
                 it.copy(
                     serverRunning = false,
+                    connectionPhase = X11ConnectionPhase.ERROR,
                     lastStatusMessage = "In-process X11 start failed: ${t.message ?: t::class.java.simpleName}"
                 )
             }
@@ -739,16 +1005,30 @@ class X11DisplayBridge(
     }
 
     /**
-     * Terminates the running embedded X11 subprocess cleanly if active.
+     * Terminates the running embedded X11 subprocess cleanly (SIGTERM -> wait -> SIGKILL) so no
+     * zombie processes survive, and optionally removes stale Display `:0` locks and sockets.
      */
-    fun stopEmbeddedServer() {
-        val proc = serverProcess ?: return
+    fun stopEmbeddedServer(sharedTmpDir: File? = null, cleanLocks: Boolean = true) {
+        val proc = serverProcess
         serverProcess = null
-        runCatching { proc.destroy() }
+        if (proc != null) {
+            runCatching {
+                proc.destroy()
+                if (!proc.waitFor(800L, TimeUnit.MILLISECONDS)) {
+                    proc.destroyForcibly()
+                    proc.waitFor(500L, TimeUnit.MILLISECONDS)
+                }
+            }
+        }
+        if (cleanLocks && sharedTmpDir != null) {
+            cleanStaleLocksAndSockets(sharedTmpDir, displayNumber = 0)
+        }
         _state.update {
             it.copy(
                 serverRunning = false,
                 connected = false,
+                x11SocketReady = false,
+                connectionPhase = X11ConnectionPhase.STANDBY,
                 lastStatusMessage = "X11 server stopped"
             )
         }
@@ -757,6 +1037,34 @@ class X11DisplayBridge(
     companion object {
         private const val TAG = "X11DisplayBridge"
         val REFRESH_RATE_PRESETS: List<Float> = listOf(60f, 90f, 120f, 144f)
+
+        /**
+         * Deletes stale Display locks and sockets (`.X0-lock` and `.X11-unix/X0`).
+         */
+        fun cleanStaleLocksAndSocketsStatic(sharedTmpDir: File, displayNumber: Int = 0): List<String> {
+            val removed = mutableListOf<String>()
+            val candidates = listOf(
+                File(sharedTmpDir, ".X$displayNumber-lock"),
+                File(sharedTmpDir, ".X11-unix/X$displayNumber")
+            )
+            for (file in candidates) {
+                if (file.exists()) {
+                    if (runCatching { file.delete() }.getOrDefault(false)) {
+                        removed += file.name
+                    }
+                }
+            }
+            return removed
+        }
+
+        private fun probeUnixSocket(socketFile: File): Boolean = runCatching {
+            LocalSocket().use { socket ->
+                socket.connect(
+                    LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)
+                )
+                true
+            }
+        }.getOrDefault(false)
 
         /**
          * Creates an explicit [Intent] targeting vendored `:lorie`'s `com.termux.x11.MainActivity`.

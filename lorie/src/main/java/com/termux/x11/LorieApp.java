@@ -98,14 +98,14 @@ public class LorieApp extends Application {
 
         // The parts of the notification that don't depend on preferences, built once and reused as a template.
         baseNotification = new NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Termux:X11")
+                .setContentTitle("FedoraFlow X11")
                 .setSmallIcon(R.drawable.ic_x11_icon)
                 .setContentText(getResources().getText(R.string.lorie_notification_content_text))
                 .setOngoing(true)
-                .setPriority(Notification.PRIORITY_MAX)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setSilent(true)
                 .setShowWhen(false)
-                .setColor(0xFF607D8B)
+                .setColor(0xFF4B83F0)
                 .build();
     }
 

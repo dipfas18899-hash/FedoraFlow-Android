@@ -83,9 +83,10 @@ class RuntimeCommandBuilderTest {
         )
 
         // Host & guest env overrides
+        assertEquals(File(filesDir, "usr/tmp").absolutePath, paths.tmpDir.absolutePath)
         assertEquals("proot-distro", command.guestEnvironment["container"])
         assertEquals("/tmp", command.guestEnvironment["TMPDIR"])
-        assertEquals("/tmp/runtime-dir", command.guestEnvironment["XDG_RUNTIME_DIR"])
+        assertEquals("/tmp", command.guestEnvironment["XDG_RUNTIME_DIR"])
         assertEquals("/root", command.guestEnvironment["HOME"])
         assertEquals("xterm-256color", command.guestEnvironment["TERM"])
         assertEquals("C.UTF-8", command.guestEnvironment["LANG"])
@@ -460,6 +461,42 @@ class RuntimeCommandBuilderTest {
         } catch (_: IllegalArgumentException) {
             // Expected
         }
+    }
+
+    @Test
+    fun runtimeScriptStore_seedsUpdatesBacksUpRejectsTraversalAndHashes() {
+        val filesDir = tempFolder.newFolder("ss_files")
+        val paths = RuntimePaths.fromFilesDir(filesDir)
+        paths.ensureDirectories()
+        val store = RuntimeScriptStore(paths)
+
+        val seeded = store.seedFromDefaults(
+            mapOf(
+                "install_xfce4.sh" to "#!/bin/bash\r\necho v1\r\n".toByteArray(Charsets.UTF_8),
+                "../evil.sh" to "#!/bin/bash\n".toByteArray(Charsets.UTF_8)
+            )
+        )
+        assertEquals(listOf("install_xfce4.sh"), seeded)
+        assertEquals(listOf("install_xfce4.sh"), store.listScripts())
+        assertEquals("#!/bin/bash\necho v1\n", store.readScript("install_xfce4.sh").getOrThrow())
+
+        val update = store.updateScript(
+            scriptName = "install_xfce4.sh",
+            content = "#!/bin/bash\r\necho v2\r\n",
+            rootfsDir = paths.rootfsDir
+        ).getOrThrow()
+        assertTrue(update.syncedToRootfs)
+        assertTrue(update.backupPath != null && File(update.backupPath!!).isFile)
+        assertEquals(
+            "#!/bin/bash\necho v2\n",
+            File(paths.rootfsDir, "${RuntimePaths.GUEST_BOOTSTRAP_REL_PATH}/install_xfce4.sh").readText()
+        )
+
+        assertTrue(store.updateScript("../escape.sh", "bad").isFailure)
+        assertTrue(store.readScript("notes.txt").isFailure)
+
+        val hashes = store.computeScriptHashes()
+        assertEquals(16, hashes["install_xfce4.sh"]?.length)
     }
 
     private fun hasFlagPair(argv: List<String>, flag: String, value: String): Boolean {

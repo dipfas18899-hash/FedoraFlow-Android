@@ -85,8 +85,14 @@ class FedoraRootfsManager(
 
     fun isBootstrapComplete(): Boolean = paths.guestBootstrapMarker.isFile
 
-    fun isDesktopInstalled(desktop: DesktopEnvironment): Boolean =
-        paths.guestDesktopMarker(desktop).isFile
+    fun isDesktopInstalled(desktop: DesktopEnvironment): Boolean {
+        if (!paths.guestDesktopMarker(desktop).isFile) return false
+        val startBin = when (desktop) {
+            DesktopEnvironment.XFCE4 -> "usr/bin/startxfce4"
+            DesktopEnvironment.LXQT -> "usr/bin/startlxqt"
+        }
+        return File(paths.rootfsDir, startBin).exists()
+    }
 
     /**
      * Downloads, verifies, atomically extracts, and configures the rootfs using

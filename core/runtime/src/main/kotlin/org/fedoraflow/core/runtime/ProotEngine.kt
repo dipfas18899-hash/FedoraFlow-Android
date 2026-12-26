@@ -87,7 +87,7 @@ class ProotEngine(
     ) {
         paths.ensureDirectories()
         runCatching { fsOps.chmod(paths.tmpDir, MODE_1777) }
-        runCatching { fsOps.chmod(paths.guestRuntimeSubdir, MODE_0700) }
+        runCatching { fsOps.chmod(paths.x11UnixDir(), MODE_1777) }
         runCatching { fsOps.chmod(paths.shmFallbackDir, MODE_1777) }
         prepareRuntimeLibraries(nativeLibraryDir, paths.runtimeLibDir)
 
@@ -99,6 +99,17 @@ class ProotEngine(
     }
 
     fun isRunning(): Boolean = activeProcess.get()?.isAlive == true
+
+    /** Best-effort PID extraction for diagnostics/AI tool inspection without requiring API 33+. */
+    fun activePid(): Long? {
+        val proc = activeProcess.get() ?: return null
+        if (!proc.isAlive) return null
+        return runCatching {
+            val field = proc.javaClass.getDeclaredField("pid")
+            field.isAccessible = true
+            (field.get(proc) as? Number)?.toLong()
+        }.getOrNull()
+    }
 
     /**
      * Launches a long-lived PRoot session (e.g. desktop session or interactive shell).

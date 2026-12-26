@@ -37,8 +37,6 @@ import org.fedoraflow.core.bridges.SharedFolderInfo
 import org.fedoraflow.core.display.DisplayBridgeState
 import org.fedoraflow.core.display.DisplayResolutionMode
 import org.fedoraflow.core.display.DisplayTouchMode
-import org.fedoraflow.core.display.GpuAcceleratorConfig
-import org.fedoraflow.core.display.RendererProbeResult
 import org.fedoraflow.core.display.WatchdogState
 import org.fedoraflow.core.display.X11DisplayBridge
 import org.fedoraflow.core.model.BridgeHealth
@@ -53,7 +51,6 @@ import org.fedoraflow.core.model.InstallStage
 import org.fedoraflow.core.model.RuntimeMode
 import org.fedoraflow.core.profiler.DriverProfileSelector
 import org.fedoraflow.core.runtime.PhantomProcessMonitor
-import java.io.File
 import java.util.Locale
 
 enum class BridgeKind {
@@ -264,6 +261,12 @@ class FedoraFlowViewModel(
     )
 
     val updateState = container.updateManager.state
+    val autoHealEnabled = container.aiSupervisor.autoHealEnabled
+    val repairStatus = container.aiSupervisor.repairStatus
+    val aiMessages = container.aiSupervisor.messages
+    val isAiChatBusy = container.aiSupervisor.isChatBusy
+    val isFirebaseAiReady: Boolean
+        get() = container.aiSupervisor.isFirebaseAiReady
 
     private val _permissionEvents = MutableSharedFlow<PermissionRequestEvent>(extraBufferCapacity = 8)
     val permissionEvents: SharedFlow<PermissionRequestEvent> = _permissionEvents.asSharedFlow()
@@ -433,12 +436,14 @@ class FedoraFlowViewModel(
     }
 
     fun selectDesktop(desktop: DesktopEnvironment) {
+        container.actionController.selectedDesktop = desktop
         localState.update { it.copy(selectedDesktop = desktop) }
         appendUiLog("Selected desktop preset: ${desktop.displayName}")
     }
 
     fun selectGpuOverride(override: GpuStack?) {
         val profile = localState.value.deviceProfile
+        container.actionController.rendererOverride = override
         localState.update { it.copy(gpuOverride = override) }
         if (profile != null) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -465,56 +470,51 @@ class FedoraFlowViewModel(
             localState.update { it.copy(isBusy = true, avfFallbackNote = null) }
             try {
                 requestNotificationPermissionIfMissing()
+                container.aiSupervisor.resetRetryBudget()
 
-                val profilePair = withContext(Dispatchers.IO) {
-                    container.profiler.profileAndPersist(gpuOverride = localState.value.gpuOverride)
-                }
-                val (profile, manifest) = profilePair
-                container.displayBridge.updateSupportedRefreshRates(profile.display.supportedRefreshRates)
-                container.bridgeManager.updateAudioConfig(manifest.audioConfig, profile.audio)
-                localState.update {
-                    it.copy(deviceProfile = profile, driverManifest = manifest)
-                }
-
-                // Start foreground service so CameraX has a LifecycleOwner and bridges stay active.
-                FedoraSessionService.start(app)
-
-                val watchdogDecision = container.watchdog.runProbe(manifest.gpuStack)
-                val softwareFallback = watchdogDecision.shouldFallback ||
-                    watchdogDecision.recommendedStack == GpuStack.LLVMPIPE
-                container.bridgeManager.updateGpuStatus(
-                    enabled = true,
-                    health = watchdogDecision.health,
-                    detail = watchdogDecision.diagnosticMessage
-                )
-
-                val outcome = container.runtimeManager.installAndLaunch(
-                    deviceProfile = profile,
-                    manifest = manifest,
-                    desktop = localState.value.selectedDesktop,
-                    softwareFallback = softwareFallback,
-                    onBeforeLaunchDisplay = {
-                        container.bridgeManager.startEnabledBridges()
-                        startEmbeddedX11IfReady(manifest, watchdogDecision.recommendedStack)
-                    }
+                val actionResult = container.actionController.launchDesktop(
+                    preset = localState.value.selectedDesktop.id,
+                    rendererMode = localState.value.gpuOverride?.name
                 )
 
                 val status = withContext(Dispatchers.IO) {
                     container.runtimeManager.getInstallStatus()
                 }
+                val profile = withContext(Dispatchers.IO) { container.profiler.loadCachedProfile() }
+                val manifest = withContext(Dispatchers.IO) { container.profiler.loadCachedManifest() }
                 localState.update {
                     it.copy(
+                        deviceProfile = profile ?: it.deviceProfile,
+                        driverManifest = manifest ?: it.driverManifest,
                         isInstalled = status.rootfsInstalled && status.bootstrapComplete,
-                        fedoraVersionLabel = status.fedoraVersion ?: it.fedoraVersionLabel,
-                        avfFallbackNote = outcome.fallbackReason
+                        fedoraVersionLabel = status.fedoraVersion ?: it.fedoraVersionLabel
                     )
                 }
-                _openWorkspaceEvents.tryEmit(Unit)
+
+                if (actionResult.ok) {
+                    _openWorkspaceEvents.tryEmit(Unit)
+                } else {
+                    appendUiLog("Launch error: ${actionResult.message}")
+                    if (container.aiSupervisor.autoHealEnabled.value) {
+                        container.aiSupervisor.onFailureDetected(
+                            trigger = "launch_failed",
+                            errorSummary = actionResult.message
+                        )
+                    }
+                }
             } catch (_: CancellationException) {
                 appendUiLog("Launch cancelled.")
             } catch (t: Throwable) {
                 Log.w(TAG, "installAndLaunch failed safely", t)
-                appendUiLog("Launch error: ${t.message ?: t::class.java.simpleName}")
+                val msg = t.message ?: t::class.java.simpleName
+                appendUiLog("Launch error: $msg")
+                if (container.aiSupervisor.autoHealEnabled.value) {
+                    container.aiSupervisor.onFailureDetected(
+                        trigger = "launch_exception",
+                        errorSummary = msg,
+                        throwable = t
+                    )
+                }
             } finally {
                 localState.update { it.copy(isBusy = false) }
             }
@@ -531,16 +531,31 @@ class FedoraFlowViewModel(
         viewModelScope.launch {
             localState.update { it.copy(isBusy = true) }
             try {
-                FedoraSessionService.stop(app)
-                withContext(Dispatchers.IO) {
-                    container.runtimeManager.stopSession()
-                    container.bridgeManager.stopAll()
-                    container.displayBridge.stopEmbeddedServer()
-                }
-                appendUiLog("FedoraFlow session stopped cleanly.")
+                val res = container.actionController.shutdownDesktop(forceKill = false)
+                appendUiLog(res.message)
             } finally {
                 localState.update { it.copy(isBusy = false) }
             }
+        }
+    }
+
+    fun restartX11Host(cleanLocks: Boolean = true) {
+        val res = container.actionController.restartX11(cleanLocks = cleanLocks)
+        appendUiLog(res.message)
+    }
+
+    fun toggleAutoHeal(enabled: Boolean) {
+        container.aiSupervisor.setAutoHealEnabled(enabled)
+        appendUiLog(if (enabled) "Auto-Heal AI enabled." else "Auto-Heal AI paused.")
+    }
+
+    fun dismissRepairCard() {
+        container.aiSupervisor.dismissRepairCard()
+    }
+
+    fun sendAiPrompt(prompt: String) {
+        viewModelScope.launch {
+            container.aiSupervisor.sendUserPrompt(prompt)
         }
     }
 
@@ -609,33 +624,12 @@ class FedoraFlowViewModel(
     }
 
     fun retryGpuAcceleration() {
-        val manifest = localState.value.driverManifest ?: return
         val targetStack = localState.value.gpuOverride
             ?: localState.value.deviceProfile?.let { DriverProfileSelector.select(it).gpuStack }
-            ?: manifest.gpuStack
-
+            ?: localState.value.driverManifest?.gpuStack
         viewModelScope.launch {
-            val resetState = container.watchdog.resetForManualRetry(targetStack)
-            container.bridgeManager.updateGpuStatus(
-                enabled = true,
-                health = BridgeHealth.STARTING,
-                detail = resetState.diagnosticMessage
-            )
-            appendUiLog("Retrying GPU stack: ${targetStack.displayName}")
-
-            val decision = withContext(Dispatchers.IO) {
-                container.watchdog.runProbe(targetStack)
-            }
-            container.bridgeManager.updateGpuStatus(
-                enabled = true,
-                health = decision.health,
-                detail = decision.diagnosticMessage
-            )
-            if (container.runtimeManager.isRunning()) {
-                withContext(Dispatchers.IO) {
-                    startEmbeddedX11IfReady(manifest, decision.recommendedStack)
-                }
-            }
+            val res = container.actionController.retryGpu(targetStack)
+            appendUiLog(res.message)
         }
     }
 
@@ -700,41 +694,6 @@ class FedoraFlowViewModel(
         }
         if ((cameraGranted || micGranted) && container.runtimeManager.isRunning()) {
             FedoraSessionService.refreshForegroundType(app)
-        }
-    }
-
-    private fun startEmbeddedX11IfReady(manifest: DriverManifest, effectiveStack: GpuStack) {
-        val launchConfig = GpuAcceleratorConfig.resolve(
-            manifest = manifest,
-            gpuOverride = effectiveStack,
-            sharedTmpDir = container.paths.tmpDir.absolutePath
-        )
-        val xkbCandidates = listOf(
-            File(container.paths.rootfsDir, "usr/share/X11/xkb"),
-            File("/usr/share/X11/xkb")
-        )
-        val xkbRoot = xkbCandidates.firstOrNull { it.isDirectory && it.canRead() }
-        if (xkbRoot == null) {
-            appendUiLog("Embedded X11 server deferred until guest XKB keymaps are present.")
-            return
-        }
-        container.displayBridge.startEmbeddedServerSubprocess(
-            context = app,
-            launchConfig = launchConfig,
-            sharedTmpDir = container.paths.tmpDir,
-            xkbConfigRoot = xkbRoot,
-            onOutputLine = ::appendUiLog,
-            onExit = { code ->
-                if (code != 0) {
-                    container.watchdog.reportCrash("X11 server exited abnormally", code)
-                }
-            }
-        )
-        // Confirm renderer startup when subprocess launches cleanly.
-        if (container.displayBridge.state.value.serverRunning) {
-            container.watchdog.reportSuccess(effectiveStack.displayName)
-        } else {
-            container.watchdog.reportInitFailure("X11 server failed to start")
         }
     }
 

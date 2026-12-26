@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">FedoraFlow</string>
     <string name="notification_channel_session">FedoraFlow Session</string>
+    <string name="notification_channel_x11_host">FedoraFlow X11 Host</string>
     <string name="notification_channel_guest">Fedora Desktop Notifications</string>
     <string name="notification_channel_updates">FedoraFlow App Updates</string>
 </resources>

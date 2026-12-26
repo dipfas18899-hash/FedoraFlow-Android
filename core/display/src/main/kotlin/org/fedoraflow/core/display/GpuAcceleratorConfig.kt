@@ -237,6 +237,7 @@ object GpuAcceleratorConfig {
 
             GpuStack.VIRGL_ANGLE -> {
                 env["GALLIUM_DRIVER"] = "virpipe"
+                env["LIBGL_ALWAYS_SOFTWARE"] = "0"
                 env["VTEST_SOCKET_NAME"] = baseEnv["VTEST_SOCKET_NAME"]
                     ?.takeIf { it.isNotBlank() }
                     ?: DEFAULT_VIRGL_SOCKET
@@ -244,6 +245,7 @@ object GpuAcceleratorConfig {
                 env["ANGLE_DEFAULT_PLATFORM"] = "vulkan"
                 env["MESA_VK_WSI_PRESENT_MODE"] = "fifo"
                 env["MESA_VK_IGNORE_CONFORMANCE_WARNING"] = "1"
+                env["LIBGL_DRI3_DISABLE"] = "1"
                 if (!vulkanIcdPath.isNullOrBlank()) {
                     env["VK_ICD_FILENAMES"] = vulkanIcdPath
                     env["VK_DRIVER_FILES"] = vulkanIcdPath
@@ -254,6 +256,8 @@ object GpuAcceleratorConfig {
                 val threads = preferredThreads.coerceIn(1, 16)
                 env["LIBGL_ALWAYS_SOFTWARE"] = "1"
                 env["GALLIUM_DRIVER"] = "llvmpipe"
+                env["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+                env["LIBGL_DRI3_DISABLE"] = "1"
                 env["LP_NUM_THREADS"] = threads.toString()
                 if (!vulkanIcdPath.isNullOrBlank()) {
                     env["VK_ICD_FILENAMES"] = vulkanIcdPath

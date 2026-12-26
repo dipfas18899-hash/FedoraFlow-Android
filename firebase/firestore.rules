@@ -1,0 +1,206 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // Collection: fedoraflow_diagnostics
+    // Document ID: diag_<timestampEpochMs>
+    //              (matches ^diag_[0-9]{10,16}$ AND equals 'diag_' + string(timestampEpochMs))
+    // Access Model:
+    //   - Authenticated (Firebase Anonymous Auth) create-only crash/diagnostic telemetry
+    //     written by org.fedoraflow.app.firebase.DiagnosticsUploader.
+    //   - `uploaderUid` must match `request.auth.uid`.
+    //   - All client get, list, update (including overwrites), and delete operations are
+    //     unconditionally denied. Only Firebase Admin SDK / Firebase Console may read reports.
+    //   - Note: Enable Firebase App Check (Play Integrity) alongside Anonymous Auth before
+    //     broad public rollout to defend against automated anonymous account flooding.
+    //
+    // Fields (exact 15 required top-level keys, no extra fields allowed; immutable on write):
+    //   - uploaderUid:      string (required, 1..128 chars, == request.auth.uid)
+    //   - timestampIso:     string (required, 1..64 chars, strict ISO-8601 calendar format regex;
+    //                       per-month day count / leap-year logic is not enforced by regex)
+    //   - timestampEpochMs: int    (required, > 0 && <= request.time.toMillis() + 86400000;
+    //                       24h future clock-skew cap while allowing older offline flushes)
+    //   - appVersion:       string (required, 1..32 chars)
+    //   - versionCode:      int    (required, > 0 && <= 2147483647)
+    //   - failureCategory:  string (required, 1..128 chars)
+    //   - summary:          string (required, 0..1024 chars)
+    //   - autoHealAttempts: int    (required, 0..5)
+    //   - deviceHardware:   map    (required, closed 9-key map with per-key string bounds):
+    //       - manufacturer:   string (required, 0..128 chars)
+    //       - model:          string (required, 0..128 chars)
+    //       - soc:            string (required, 0..128 chars)
+    //       - gpuVendor:      string (required, 0..64 chars)
+    //       - gpuRenderer:    string (required, 0..256 chars)
+    //       - vulkanApi:      string (required, 0..64 chars)
+    //       - androidRelease: string (required, 0..32 chars)
+    //       - sdkInt:         string (required, 0..16 chars)
+    //       - refreshRateHz:  string (required, 0..32 chars)
+    //   - activeRenderer:   string (required, 1..64 chars)
+    //   - scriptHashesText: string (required, 0..4096 chars)
+    //   - x11SocketStatus:  string (required, 1..256 chars)
+    //   - x11Phase:         string (required, enum: STANDBY | STARTING_X11 | CONNECTING | CONNECTED | ERROR)
+    //   - stackTrace:       string (required, 0..8192 chars)
+    //   - logsText:         string (required, 0..65536 chars)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Require an authenticated Firebase user (e.g., Anonymous Auth)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Validate diagnostic document ID format (diag_<10 to 16 digits>)
+    function isValidDocId(docId) {
+      return docId.matches('^diag_[0-9]{10,16}$');
+    }
+
+    // Validate all required keys exist on a map
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate a map contains only allowed keys
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate a string value and enforce min/max length bounds
+    function validStringValue(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate a positive integer within a 32-bit signed int range when bounded
+    function isPositiveIntInRange(value, maxVal) {
+      return value is int && value > 0 && value <= maxVal;
+    }
+
+    // Validate ISO-8601 date-time string with bounded calendar/clock components
+    // (month 01-12, day 01-31, hour 00-23, min/sec 00-59; format-only check)
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$');
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate closed 9-key deviceHardware map and per-key string length limits
+    function isValidDeviceHardware(hw) {
+      let requiredKeys = [
+        'manufacturer',
+        'model',
+        'soc',
+        'gpuVendor',
+        'gpuRenderer',
+        'vulkanApi',
+        'androidRelease',
+        'sdkInt',
+        'refreshRateHz'
+      ];
+
+      return hw is map &&
+        hasRequiredFields(hw, requiredKeys) &&
+        hasOnlyAllowedFields(hw, requiredKeys) &&
+        validStringValue(hw.manufacturer, 0, 128) &&
+        validStringValue(hw.model, 0, 128) &&
+        validStringValue(hw.soc, 0, 128) &&
+        validStringValue(hw.gpuVendor, 0, 64) &&
+        validStringValue(hw.gpuRenderer, 0, 256) &&
+        validStringValue(hw.vulkanApi, 0, 64) &&
+        validStringValue(hw.androidRelease, 0, 32) &&
+        validStringValue(hw.sdkInt, 0, 16) &&
+        validStringValue(hw.refreshRateHz, 0, 32);
+    }
+
+    // Validate exact 15-field DiagnosticReport schema, ownership, types, enums, and bounds
+    function isValidDiagnosticReport(data) {
+      let allowedFields = [
+        'uploaderUid',
+        'timestampIso',
+        'timestampEpochMs',
+        'appVersion',
+        'versionCode',
+        'failureCategory',
+        'summary',
+        'autoHealAttempts',
+        'deviceHardware',
+        'activeRenderer',
+        'scriptHashesText',
+        'x11SocketStatus',
+        'x11Phase',
+        'stackTrace',
+        'logsText'
+      ];
+
+      let allowedPhases = [
+        'STANDBY',
+        'STARTING_X11',
+        'CONNECTING',
+        'CONNECTED',
+        'ERROR'
+      ];
+
+      return hasRequiredFields(data, allowedFields) &&
+        hasOnlyAllowedFields(data, allowedFields) &&
+        validStringValue(data.uploaderUid, 1, 128) &&
+        data.uploaderUid == request.auth.uid &&
+        validStringValue(data.timestampIso, 1, 64) &&
+        isValidDateString(data.timestampIso) &&
+        data.timestampEpochMs is int &&
+        data.timestampEpochMs > 0 &&
+        data.timestampEpochMs <= request.time.toMillis() + 86400000 &&
+        validStringValue(data.appVersion, 1, 32) &&
+        isPositiveIntInRange(data.versionCode, 2147483647) &&
+        validStringValue(data.failureCategory, 1, 128) &&
+        validStringValue(data.summary, 0, 1024) &&
+        data.autoHealAttempts is int &&
+        data.autoHealAttempts >= 0 &&
+        data.autoHealAttempts <= 5 &&
+        isValidDeviceHardware(data.deviceHardware) &&
+        validStringValue(data.activeRenderer, 1, 64) &&
+        validStringValue(data.scriptHashesText, 0, 4096) &&
+        validStringValue(data.x11SocketStatus, 1, 256) &&
+        data.x11Phase is string &&
+        data.x11Phase in allowedPhases &&
+        validStringValue(data.stackTrace, 0, 8192) &&
+        validStringValue(data.logsText, 0, 65536);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /fedoraflow_diagnostics/{docId} {
+      // Strictly authenticated, create-only telemetry ingestion.
+      // Validates schema before coupling docId to timestampEpochMs so missing/non-int values
+      // fail closed cleanly during validation.
+      allow create: if isAuthenticated() &&
+        isValidDocId(docId) &&
+        isValidDiagnosticReport(request.resource.data) &&
+        docId == 'diag_' + string(request.resource.data.timestampEpochMs);
+
+      // Deny all client reads, queries, updates (including overwrites), and deletes.
+      // Only privileged tooling (Admin SDK / Firebase Console) may access diagnostics.
+      allow get, list, update, delete: if false;
+    }
+
+    // Default-deny all other collections, documents, and subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

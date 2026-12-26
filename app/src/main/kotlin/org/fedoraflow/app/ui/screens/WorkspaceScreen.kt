@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DesktopWindows
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
@@ -76,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.fedoraflow.app.ai.AiRepairStatus
 import org.fedoraflow.app.ui.FedoraFlowUiState
 import org.fedoraflow.app.ui.theme.FedoraColors
 import org.fedoraflow.app.ui.theme.GlassSurfaceBox
@@ -84,6 +87,7 @@ import org.fedoraflow.app.ui.theme.healthColor
 import org.fedoraflow.core.display.DisplayTouchMode
 import org.fedoraflow.core.display.FedoraDisplaySurface
 import org.fedoraflow.core.display.StickyModifier
+import org.fedoraflow.core.display.X11ConnectionPhase
 import org.fedoraflow.core.display.X11DisplayBridge
 import kotlin.math.roundToInt
 
@@ -92,6 +96,12 @@ import kotlin.math.roundToInt
 fun WorkspaceScreen(
     state: FedoraFlowUiState,
     displayBridge: X11DisplayBridge,
+    autoHealEnabled: Boolean,
+    repairStatus: AiRepairStatus,
+    onToggleAutoHeal: (Boolean) -> Unit,
+    onOpenAiDrawer: () -> Unit,
+    onDismissRepairCard: () -> Unit,
+    onRestartX11: () -> Unit,
     onOpenNativeHost: () -> Unit,
     onRetryGpu: () -> Unit,
     onReconnectMedia: () -> Unit,
@@ -157,6 +167,78 @@ fun WorkspaceScreen(
             onLaunchLorieHost = onOpenNativeHost,
             modifier = Modifier.fillMaxSize()
         )
+
+        // Top-right Auto-Heal AI toggle + AI Drawer trigger + collapsible repair status card
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(safePadding)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassSurfaceBox(
+                    shape = CircleShape,
+                    borderTint = if (autoHealEnabled) FedoraColors.Healthy else FedoraColors.Neutral,
+                    fillColor = Color(0xD80A1220),
+                    modifier = Modifier.clickable { onToggleAutoHeal(!autoHealEnabled) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(
+                                    if (autoHealEnabled) FedoraColors.Healthy else FedoraColors.Neutral,
+                                    CircleShape
+                                )
+                        )
+                        Text(
+                            text = if (autoHealEnabled) "Auto-Heal AI: ON" else "Auto-Heal AI: OFF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FedoraColors.TextPrimary
+                        )
+                    }
+                }
+                GlassSurfaceBox(
+                    shape = CircleShape,
+                    borderTint = if (repairStatus.active) FedoraColors.Secondary else FedoraColors.PrimaryBright,
+                    fillColor = Color(0xE010203E),
+                    modifier = Modifier.clickable(onClick = onOpenAiDrawer)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Open AI Supervisor Drawer",
+                            tint = FedoraColors.Secondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "AI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FedoraColors.TextPrimary
+                        )
+                    }
+                }
+            }
+            AiRepairStatusCard(
+                status = repairStatus,
+                onOpenAiDrawer = onOpenAiDrawer,
+                onDismiss = onDismissRepairCard,
+                modifier = Modifier.widthIn(max = 400.dp)
+            )
+        }
 
         // Top-left minimal return + native X11 host pill when toolbar is minimized
         AnimatedVisibility(
@@ -291,9 +373,16 @@ fun WorkspaceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val (phaseLabel, phaseColor) = when (display.connectionPhase) {
+                                X11ConnectionPhase.CONNECTED -> "X11 Live" to FedoraColors.Healthy
+                                X11ConnectionPhase.CONNECTING -> "Connecting" to FedoraColors.Secondary
+                                X11ConnectionPhase.STARTING_X11 -> "Starting X11" to FedoraColors.Secondary
+                                X11ConnectionPhase.ERROR -> "X11 Error" to FedoraColors.Error
+                                X11ConnectionPhase.STANDBY -> "Standby" to FedoraColors.Neutral
+                            }
                             StatusPill(
-                                label = if (display.connected) "X11 Live" else "Standby",
-                                color = if (display.connected) FedoraColors.Healthy else FedoraColors.Secondary
+                                label = phaseLabel,
+                                color = phaseColor
                             )
                             IconButton(
                                 onClick = { toolbarExpanded = false },
@@ -341,7 +430,7 @@ fun WorkspaceScreen(
                         )
                     }
 
-                    // Input controls: keyboard + pointer mode
+                    // Input controls: keyboard + pointer mode + restart X11
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -362,6 +451,30 @@ fun WorkspaceScreen(
                                 containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.7f),
                                 labelColor = FedoraColors.TextPrimary,
                                 iconColor = FedoraColors.Secondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = false,
+                                borderColor = Color(0x309DC2FF)
+                            )
+                        )
+
+                        FilterChip(
+                            selected = false,
+                            onClick = onRestartX11,
+                            shape = CircleShape,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Restart X11", style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = FedoraColors.SurfaceVariant.copy(alpha = 0.7f),
+                                labelColor = FedoraColors.TextPrimary,
+                                iconColor = FedoraColors.PrimaryBright
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,

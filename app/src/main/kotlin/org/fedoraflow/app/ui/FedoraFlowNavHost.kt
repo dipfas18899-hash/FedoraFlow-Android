@@ -36,6 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +55,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import org.fedoraflow.app.ui.screens.AiAssistantSheet
 import org.fedoraflow.app.ui.screens.DashboardScreen
 import org.fedoraflow.app.ui.screens.TelemetryScreen
 import org.fedoraflow.app.ui.screens.WorkspaceScreen
@@ -78,6 +82,12 @@ fun FedoraFlowNavHost(
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val autoHealEnabled by viewModel.autoHealEnabled.collectAsStateWithLifecycle()
+    val repairStatus by viewModel.repairStatus.collectAsStateWithLifecycle()
+    val aiMessages by viewModel.aiMessages.collectAsStateWithLifecycle()
+    val isAiChatBusy by viewModel.isAiChatBusy.collectAsStateWithLifecycle()
+    var showAiSheet by rememberSaveable { mutableStateOf(false) }
+
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val isWorkspace = currentDestination?.route == FedoraRoute.Workspace.route
@@ -125,6 +135,7 @@ fun FedoraFlowNavHost(
                     DashboardScreen(
                         state = uiState,
                         updateState = updateState,
+                        repairStatus = repairStatus,
                         isExpanded = isExpanded,
                         onInstallAndLaunch = viewModel::installAndLaunch,
                         onLaunchExisting = viewModel::launchExisting,
@@ -132,7 +143,9 @@ fun FedoraFlowNavHost(
                         onOpenWorkspace = { navigateTo(FedoraRoute.Workspace) },
                         onSelectDesktop = viewModel::selectDesktop,
                         onRefreshHardware = viewModel::refreshHardwareProfile,
-                        onCheckForUpdates = viewModel::checkForUpdates
+                        onCheckForUpdates = viewModel::checkForUpdates,
+                        onOpenAiDrawer = { showAiSheet = true },
+                        onDismissRepairCard = viewModel::dismissRepairCard
                     )
                 }
 
@@ -156,6 +169,12 @@ fun FedoraFlowNavHost(
                     WorkspaceScreen(
                         state = uiState,
                         displayBridge = viewModel.displayBridge,
+                        autoHealEnabled = autoHealEnabled,
+                        repairStatus = repairStatus,
+                        onToggleAutoHeal = viewModel::toggleAutoHeal,
+                        onOpenAiDrawer = { showAiSheet = true },
+                        onDismissRepairCard = viewModel::dismissRepairCard,
+                        onRestartX11 = { viewModel.restartX11Host(cleanLocks = true) },
                         onOpenNativeHost = { viewModel.openNativeX11Host(context) },
                         onRetryGpu = viewModel::retryGpuAcceleration,
                         onReconnectMedia = viewModel::reconnectMediaBridges,
@@ -343,5 +362,17 @@ fun FedoraFlowNavHost(
             onAllowUnknownApps = viewModel::openUnknownAppsSettings,
             onDismiss = viewModel::dismissUpdateDialog
         )
+
+        if (showAiSheet) {
+            AiAssistantSheet(
+                messages = aiMessages,
+                isBusy = isAiChatBusy,
+                autoHealEnabled = autoHealEnabled,
+                firebaseAiReady = viewModel.isFirebaseAiReady,
+                onToggleAutoHeal = viewModel::toggleAutoHeal,
+                onSendPrompt = viewModel::sendAiPrompt,
+                onDismiss = { showAiSheet = false }
+            )
+        }
     }
 }

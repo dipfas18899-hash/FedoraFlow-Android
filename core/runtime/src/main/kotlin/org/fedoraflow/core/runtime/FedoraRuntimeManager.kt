@@ -28,7 +28,8 @@ class FedoraRuntimeManager(
     val rootfsManager: FedoraRootfsManager = FedoraRootfsManager(paths),
     val phantomProcessMonitor: PhantomProcessMonitor = PhantomProcessMonitor(),
     val prootEngine: ProotEngine = ProotEngine(paths, rootfsManager, phantomProcessMonitor),
-    val avfEngine: AvfVmEngine = AvfVmEngine(paths)
+    val avfEngine: AvfVmEngine = AvfVmEngine(paths),
+    val scriptStore: RuntimeScriptStore = RuntimeScriptStore(paths)
 ) {
     private val _stage = MutableStateFlow(InstallStage.IDLE)
     val stage: StateFlow<InstallStage> = _stage.asStateFlow()
@@ -62,11 +63,27 @@ class FedoraRuntimeManager(
 
     fun isRunning(): Boolean = prootEngine.isRunning() || avfEngine.isRunning()
 
+    fun activeProotPid(): Long? = prootEngine.activePid()
+
+    fun logExternal(line: String) = appendLog(line)
+
+    fun getTailLogs(tailLines: Int): List<String> {
+        val clamped = tailLines.coerceIn(1, MAX_LOG_LINES)
+        val snapshot = _logs.value
+        return if (snapshot.size <= clamped) snapshot else snapshot.takeLast(clamped)
+    }
+
     fun getPhantomProcessGuidance(): PhantomProcessMonitor.PhantomProcessGuidance =
         phantomProcessMonitor.getGuidance(
             sdkInt = Build.VERSION.SDK_INT,
             shizukuInstalled = PhantomProcessMonitor.isShizukuInstalled(context)
         )
+
+    /** Seeds `filesDir/scripts/` from bundled assets if absent (preserves AI-patched scripts). */
+    fun ensureEditableScriptsSeeded(overwriteExisting: Boolean = false) {
+        val bundled = readBundledBootstrapScripts()
+        scriptStore.seedFromDefaults(bundled, overwriteExisting = overwriteExisting)
+    }
 
     /**
      * Full end-to-end setup and launch flow.
@@ -77,13 +94,17 @@ class FedoraRuntimeManager(
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE4,
         softwareFallback: Boolean = false,
         forceRebootstrap: Boolean = false,
+        extraProotFlags: List<String> = emptyList(),
+        extraRuntimeEnv: Map<String, String> = emptyMap(),
         candidates: List<FedoraReleaseAsset> = FedoraRootfsManager.DEFAULT_ASSETS,
-        onBeforeLaunchDisplay: (suspend () -> Unit)? = null
+        onBeforeLaunchDisplay: (suspend () -> Unit)? = null,
+        waitForX11Socket: (suspend () -> Boolean)? = null
     ): RuntimeLaunchOutcome = withContext(Dispatchers.IO) {
         _errorDetail.value = null
         try {
             updateStage(InstallStage.PROFILING, "Preparing runtime directories and hardware manifest")
             paths.ensureDirectories()
+            ensureEditableScriptsSeeded(overwriteExisting = false)
             val dnsServers = queryHostDnsServers()
             val shizukuInstalled = PhantomProcessMonitor.isShizukuInstalled(context)
 
@@ -120,10 +141,16 @@ class FedoraRuntimeManager(
                     }
                 )
             } else {
-                appendLog("Existing Fedora rootfs detected; refreshing bootstrap scripts and network config")
+                appendLog("Existing Fedora rootfs detected; syncing scripts and network config")
                 rootfsManager.syncNetworkConfig(paths.rootfsDir, dnsServers)
                 rootfsManager.ensureMachineId(paths.rootfsDir)
                 rootfsManager.copyBootstrapScriptsFromAssets(context, paths.rootfsDir)
+            }
+
+            // Mirror any editable or AI-patched scripts from filesDir/scripts/ into guest rootfs.
+            val syncedCount = scriptStore.syncAllToRootfs(paths.rootfsDir)
+            if (syncedCount > 0) {
+                appendLog("Synced $syncedCount editable runtime scripts from ${paths.scriptsDir.absolutePath}")
             }
 
             updateStage(InstallStage.CONFIGURING_DRIVERS, "Preparing PRoot libraries and driver manifest")
@@ -137,7 +164,9 @@ class FedoraRuntimeManager(
                     manifest = manifest,
                     sdkInt = deviceProfile.sdkInt,
                     shizukuInstalled = shizukuInstalled,
-                    dnsServers = dnsServers
+                    dnsServers = dnsServers,
+                    extraProotFlags = extraProotFlags,
+                    extraEnv = extraRuntimeEnv
                 )
                 if (bootstrapExit != 0) {
                     throw IOException("fedora_bootstrap.sh failed with exit code $bootstrapExit")
@@ -160,15 +189,20 @@ class FedoraRuntimeManager(
                     manifest = manifest,
                     sdkInt = deviceProfile.sdkInt,
                     shizukuInstalled = shizukuInstalled,
-                    dnsServers = dnsServers
+                    dnsServers = dnsServers,
+                    extraProotFlags = extraProotFlags,
+                    extraEnv = extraRuntimeEnv
                 )
                 if (desktopExit != 0) {
                     throw IOException("$installScript failed with exit code $desktopExit")
                 }
+                if (!rootfsManager.isDesktopInstalled(desktop)) {
+                    throw IOException("$installScript exited 0 but start binary is still missing in rootfs")
+                }
             }
 
             if (onBeforeLaunchDisplay != null) {
-                updateStage(InstallStage.STARTING_BRIDGES, "Starting Audio, Camera & D-Bus bridges")
+                updateStage(InstallStage.STARTING_BRIDGES, "Starting Audio, Camera, D-Bus & X11 host")
                 onBeforeLaunchDisplay.invoke()
             }
 
@@ -177,7 +211,10 @@ class FedoraRuntimeManager(
                 manifest = manifest,
                 desktop = desktop,
                 softwareFallback = softwareFallback,
-                dnsServers = dnsServers
+                dnsServers = dnsServers,
+                extraProotFlags = extraProotFlags,
+                extraRuntimeEnv = extraRuntimeEnv,
+                waitForX11Socket = waitForX11Socket
             )
         } catch (ce: kotlinx.coroutines.CancellationException) {
             appendLog("Setup cancelled by user")
@@ -195,17 +232,29 @@ class FedoraRuntimeManager(
 
     /**
      * Launches the desktop environment using Mode A (AVF VM) if configured and ready, otherwise
-     * falls back cleanly to Mode B (Universal PRoot).
+     * falls back cleanly to Mode B (Universal PRoot) — actively waiting for `/tmp/.X11-unix/X0`
+     * readiness before invoking `launch_desktop.sh`.
      */
     suspend fun launchDesktop(
         deviceProfile: DeviceProfile,
         manifest: DriverManifest,
         desktop: DesktopEnvironment = DesktopEnvironment.XFCE4,
         softwareFallback: Boolean = false,
-        dnsServers: List<String> = queryHostDnsServers()
+        dnsServers: List<String> = queryHostDnsServers(),
+        extraProotFlags: List<String> = emptyList(),
+        extraRuntimeEnv: Map<String, String> = emptyMap(),
+        waitForX11Socket: (suspend () -> Boolean)? = null
     ): RuntimeLaunchOutcome = withContext(Dispatchers.IO) {
-        updateStage(InstallStage.LAUNCHING_DISPLAY, "Launching ${desktop.displayName}")
+        updateStage(InstallStage.LAUNCHING_DISPLAY, "Waiting for Display :0 socket (${desktop.displayName})")
         val shizukuInstalled = PhantomProcessMonitor.isShizukuInstalled(context)
+
+        if (waitForX11Socket != null) {
+            val socketReady = waitForX11Socket.invoke()
+            if (!socketReady) {
+                throw IOException("X11 socket timeout: ${paths.x11SocketFile(0).absolutePath} did not accept connections")
+            }
+            appendLog("Verified embedded Display :0 socket ready: ${paths.x11SocketFile(0).absolutePath}")
+        }
 
         var fallbackReason: String? = null
         var avfConfigFile: File? = null
@@ -232,6 +281,7 @@ class FedoraRuntimeManager(
         }
 
         // Mode B: Universal PRoot
+        scriptStore.syncAllToRootfs(paths.rootfsDir)
         val guestCmd = mutableListOf(
             "/bin/bash",
             "${RuntimePaths.GUEST_BOOTSTRAP_ABS_PATH}/launch_desktop.sh",
@@ -240,16 +290,17 @@ class FedoraRuntimeManager(
         if (softwareFallback) {
             guestCmd += "--llvmpipe"
         }
-        val extraEnv = if (softwareFallback) {
-            mapOf(
-                "FEDORAFLOW_SOFTWARE_FALLBACK" to "1",
-                "LIBGL_ALWAYS_SOFTWARE" to "1",
-                "GALLIUM_DRIVER" to "llvmpipe",
-                "MESA_LOADER_DRIVER_OVERRIDE" to "llvmpipe",
-                "LP_NUM_THREADS" to manifest.preferredThreads.coerceAtLeast(1).toString()
-            )
-        } else {
-            emptyMap()
+        val extraEnv = LinkedHashMap<String, String>(extraRuntimeEnv)
+        extraEnv["DISPLAY"] = ":0"
+        extraEnv["TMPDIR"] = RuntimePaths.GUEST_TMP_PATH
+        extraEnv["XDG_RUNTIME_DIR"] = RuntimePaths.GUEST_XDG_RUNTIME_DIR
+        if (softwareFallback) {
+            extraEnv["FEDORAFLOW_SOFTWARE_FALLBACK"] = "1"
+            extraEnv["LIBGL_ALWAYS_SOFTWARE"] = "1"
+            extraEnv["GALLIUM_DRIVER"] = "llvmpipe"
+            extraEnv["MESA_LOADER_DRIVER_OVERRIDE"] = "llvmpipe"
+            extraEnv["LIBGL_DRI3_DISABLE"] = "1"
+            extraEnv["LP_NUM_THREADS"] = manifest.preferredThreads.coerceIn(1, 16).toString()
         }
 
         val spec = ProotCommandBuilder.ProotLaunchSpec(
@@ -257,7 +308,8 @@ class FedoraRuntimeManager(
             paths = paths,
             driverManifest = manifest,
             guestCommand = guestCmd,
-            extraEnv = extraEnv
+            extraEnv = extraEnv,
+            extraProotFlags = extraProotFlags
         )
 
         prootEngine.start(
@@ -322,11 +374,39 @@ class FedoraRuntimeManager(
         onOutputLine = ::appendLog
     )
 
-    suspend fun stopSession() {
-        appendLog("Stopping active FedoraFlow session")
-        prootEngine.stop()
+    suspend fun runDiagnosticCommand(
+        shellCommand: String,
+        manifest: DriverManifest,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        timeoutMs: Long = 20_000L
+    ): Pair<Int, List<String>> {
+        val captured = mutableListOf<String>()
+        val exitCode = prootEngine.runCommand(
+            spec = ProotCommandBuilder.ProotLaunchSpec(
+                nativeLibraryDir = getNativeLibraryDir(),
+                paths = paths,
+                driverManifest = manifest,
+                guestCommand = listOf("/bin/bash", "-lc", shellCommand)
+            ),
+            sdkInt = sdkInt,
+            shizukuInstalled = PhantomProcessMonitor.isShizukuInstalled(context),
+            dnsServers = queryHostDnsServers(),
+            timeoutMs = timeoutMs,
+            onOutputLine = { line ->
+                synchronized(captured) {
+                    if (captured.size < 200) captured += line
+                }
+                appendLog("[diag] $line")
+            }
+        )
+        return exitCode to synchronized(captured) { captured.toList() }
+    }
+
+    suspend fun stopSession(force: Boolean = false) {
+        appendLog(if (force) "Force-stopping active FedoraFlow session" else "Stopping active FedoraFlow session")
+        prootEngine.stop(gracefulTimeoutMs = if (force) 300L else ProotEngine.GRACEFUL_STOP_MS)
         avfEngine.stop()
-        if (_stage.value == InstallStage.RUNNING) {
+        if (_stage.value == InstallStage.RUNNING || _stage.value == InstallStage.FAILED || force) {
             updateStage(InstallStage.IDLE, "Fedora session stopped")
         }
     }
@@ -337,7 +417,9 @@ class FedoraRuntimeManager(
         manifest: DriverManifest,
         sdkInt: Int,
         shizukuInstalled: Boolean,
-        dnsServers: List<String>
+        dnsServers: List<String>,
+        extraProotFlags: List<String> = emptyList(),
+        extraEnv: Map<String, String> = emptyMap()
     ): Int {
         val cmd = listOf("/bin/bash", scriptPath) + args
         return prootEngine.runCommand(
@@ -345,7 +427,9 @@ class FedoraRuntimeManager(
                 nativeLibraryDir = getNativeLibraryDir(),
                 paths = paths,
                 driverManifest = manifest,
-                guestCommand = cmd
+                guestCommand = cmd,
+                extraEnv = extraEnv,
+                extraProotFlags = extraProotFlags
             ),
             sdkInt = sdkInt,
             shizukuInstalled = shizukuInstalled,

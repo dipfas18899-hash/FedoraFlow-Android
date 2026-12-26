@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<defaultsMap>
+    <entry>
+        <key>fedora44_xfce4_packages</key>
+        <value>xfce4-session xfwm4 xfce4-panel xfdesktop xfce4-terminal xfce4-settings xfce4-appfinder thunar xfce4-notifyd dbus-x11 xrandr xrdb xset xsetroot xhost xmodmap xdpyinfo xprop xwininfo dejavu-sans-fonts dejavu-sans-mono-fonts adwaita-icon-theme xdg-utils</value>
+    </entry>
+    <entry>
+        <key>fedora44_lxqt_packages</key>
+        <value>lxqt-session lxqt-panel lxqt-runner lxqt-config lxqt-notificationd lxqt-qtplugin openbox pcmanfm-qt qterminal dbus-x11 xrandr xrdb xset xsetroot xhost xmodmap xdpyinfo xprop xwininfo dejavu-sans-fonts dejavu-sans-mono-fonts adwaita-icon-theme xdg-utils</value>
+    </entry>
+    <entry>
+        <key>proot_extra_flags</key>
+        <value></value>
+    </entry>
+    <entry>
+        <key>virgl_angle_env_json</key>
+        <value>{"GALLIUM_DRIVER":"virpipe","ANGLE_DEFAULT_PLATFORM":"vulkan","EGL_PLATFORM":"x11","VTEST_SOCKET_NAME":"/tmp/.virgl_test","LIBGL_DRI3_DISABLE":"1"}</value>
+    </entry>
+    <entry>
+        <key>ai_model_name</key>
+        <value>gemini-2.5-flash</value>
+    </entry>
+    <entry>
+        <key>ai_system_instruction</key>
+        <value>You are FedoraFlow's autonomous Android/Linux supervisor running on ARM64 Android tablets (Mali/Adreno, 90Hz high-DPI). Inspect workspace state and Stage Console logs using your tools before acting. Fix exit code 127, stale X11 locks, Display :0 socket timeouts, VirGL/ANGLE GPU crashes (fall back to llvmpipe with LIBGL_ALWAYS_SOFTWARE=1 and GALLIUM_DRIVER=llvmpipe), or broken Fedora 44 dnf5 package scripts safely. Never delete user data or write outside filesDir/scripts/. Keep explanations concise and step-by-step.</value>
+    </entry>
+    <entry>
+        <key>auto_heal_max_retries</key>
+        <value>3</value>
+    </entry>
+</defaultsMap>

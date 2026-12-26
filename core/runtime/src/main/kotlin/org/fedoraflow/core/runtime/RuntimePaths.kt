@@ -17,13 +17,19 @@ data class RuntimePaths(
     val ociWorkDir: File get() = File(downloadsDir, ".oci-work")
 
     /** Shared temporary directory bound to `/tmp` inside the guest for X11/PulseAudio/bridge sockets. */
-    val tmpDir: File get() = File(filesDir, "tmp")
+    val tmpDir: File get() = File(filesDir, "usr/tmp")
 
-    /** Guest `XDG_RUNTIME_DIR` mapped to `/tmp/runtime-dir` (mode 0700). */
-    val guestRuntimeSubdir: File get() = File(tmpDir, "runtime-dir")
+    /** Guest `XDG_RUNTIME_DIR` mapped to `/tmp` so X11, D-Bus, and PRoot share one runtime dir. */
+    val guestRuntimeSubdir: File get() = tmpDir
 
     /** Host scratch dir bound to `/dev/shm` only if host `/dev/shm` is unavailable. */
     val shmFallbackDir: File get() = File(tmpDir, "shm")
+
+    /** Sandboxed directory holding editable shell/bootstrap scripts for runtime and AI self-healing. */
+    val scriptsDir: File get() = File(filesDir, "scripts")
+
+    /** Automatic backup folder populated before any AI script patch overwrites a file. */
+    val scriptsBackupDir: File get() = File(scriptsDir, ".backups")
 
     /** Directory holding SONAME compatibility symlinks (`libtalloc.so.2`, `libexpat.so.1`). */
     val runtimeLibDir: File get() = File(filesDir, "runtime/lib")
@@ -42,6 +48,7 @@ data class RuntimePaths(
 
     val logsDir: File get() = File(filesDir, "logs")
     val runtimeLogFile: File get() = File(logsDir, "runtime.log")
+    val diagnosticsDir: File get() = File(logsDir, "diagnostics")
 
     // Guest paths inside rootfsDir
     val guestBootstrapDir: File get() = File(rootfsDir, GUEST_BOOTSTRAP_REL_PATH)
@@ -49,6 +56,12 @@ data class RuntimePaths(
     val guestTmpMountPoint: File get() = File(rootfsDir, "tmp")
     val guestAndroidDownloadsMount: File get() = File(rootfsDir, "mnt/android-downloads")
     val guestAndroidDocumentsMount: File get() = File(rootfsDir, "mnt/android-documents")
+
+    fun x11LockFile(displayNumber: Int = 0): File = File(tmpDir, ".X$displayNumber-lock")
+
+    fun x11UnixDir(): File = File(tmpDir, ".X11-unix")
+
+    fun x11SocketFile(displayNumber: Int = 0): File = File(x11UnixDir(), "X$displayNumber")
 
     fun guestDesktopMarker(desktop: DesktopEnvironment): File =
         File(rootfsDir, "var/lib/fedoraflow/desktop_${desktop.id}.done")
@@ -65,13 +78,16 @@ data class RuntimePaths(
         listOf(
             rootfsParentDir,
             tmpDir,
-            guestRuntimeSubdir,
+            x11UnixDir(),
             shmFallbackDir,
+            scriptsDir,
+            scriptsBackupDir,
             runtimeLibDir,
             configDir,
             downloadsDir,
             avfDir,
-            logsDir
+            logsDir,
+            diagnosticsDir
         ).forEach { dir ->
             if (!dir.exists() && !dir.mkdirs()) {
                 throw IllegalStateException("Failed to create runtime directory: ${dir.absolutePath}")
@@ -84,7 +100,7 @@ data class RuntimePaths(
         const val GUEST_BOOTSTRAP_ABS_PATH = "/usr/local/bin/fedoraflow"
         const val GUEST_BOOTSTRAP_MARKER_REL_PATH = "var/lib/fedoraflow/bootstrap.done"
         const val GUEST_TMP_PATH = "/tmp"
-        const val GUEST_XDG_RUNTIME_DIR = "/tmp/runtime-dir"
+        const val GUEST_XDG_RUNTIME_DIR = "/tmp"
         const val GUEST_DOWNLOADS_MOUNT_PATH = "/mnt/android-downloads"
         const val GUEST_DOCUMENTS_MOUNT_PATH = "/mnt/android-documents"
         const val DEFAULT_ANDROID_DOWNLOADS_PATH = "/storage/emulated/0/Download"
