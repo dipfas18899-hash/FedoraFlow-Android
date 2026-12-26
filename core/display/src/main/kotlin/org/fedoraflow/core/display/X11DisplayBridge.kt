@@ -818,9 +818,11 @@ class X11DisplayBridge(
             val divisor = gcd(width, height)
             val rw = width / divisor
             val rh = height / divisor
-            return if (rw <= 32 && rh <= 32) {
-                "$rw:$rh"
-            } else {
+            return when {
+                rw == 8 && rh == 5 -> "16:10"
+                rw == 5 && rh == 8 -> "10:16"
+                rw <= 32 && rh <= 32 -> "$rw:$rh"
+                else -> {
                 val normalized = width.toFloat() / height.toFloat()
                 if (normalized >= 1f) {
                     val x10 = (normalized * 10f).roundToInt() / 10f
