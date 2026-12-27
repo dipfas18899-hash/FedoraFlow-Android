@@ -468,6 +468,7 @@ class RuntimeCommandBuilderTest {
         val filesDir = tempFolder.newFolder("ss_files")
         val paths = RuntimePaths.fromFilesDir(filesDir)
         paths.ensureDirectories()
+        paths.rootfsDir.mkdirs()
         val store = RuntimeScriptStore(paths)
 
         val seeded = store.seedFromDefaults(
