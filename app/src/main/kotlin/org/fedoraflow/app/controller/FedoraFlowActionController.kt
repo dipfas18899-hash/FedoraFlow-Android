@@ -290,9 +290,11 @@ class FedoraFlowActionController(
 
         fun isBlockedDestructiveCommand(command: String): Boolean {
             val lower = command.lowercase()
-            return Regex("""\brm\s+-[a-z]*r[a-z]*f?\s+(/|/\*|/root|/home|/storage)\b""").containsMatchIn(lower) ||
+            return Regex(
+                """\brm\b(?=[^\n;&|]*(\s-[a-z]*r|\s--recursive))[^\n;&|]*\s+(/|/\*|/root|/home|/storage)(?=$|[\s/;&|])"""
+            ).containsMatchIn(lower) ||
                 lower.contains("mkfs.") ||
-                lower.contains("dd if=") && lower.contains("of=/dev/") ||
+                (lower.contains("dd if=") && lower.contains("of=/dev/")) ||
                 lower.contains(":(){ :|:& };:")
         }
     }
